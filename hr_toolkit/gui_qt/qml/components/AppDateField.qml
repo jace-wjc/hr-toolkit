@@ -168,6 +168,9 @@ AppTextField {
                         readonly property bool isToday: control.sameDay(day, calendarPopup.today)
                         Layout.fillWidth: true; Layout.minimumWidth: 0
                         implicitWidth: 34; implicitHeight: 30
+                        // Reserve the same text width for selected and unselected days.
+                        leftPadding: 2
+                        rightPadding: 2
                         enabled: day.getFullYear() >= 1 && day.getFullYear() <= 9999
                         text: String(day.getDate()); variant: selected ? "primary" : "link"
                         textColor: selected ? Ui.color("onAccent") : day.getMonth() === calendarPopup.viewMonth ? Ui.color("text") : Ui.color("faint")
