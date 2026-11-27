@@ -3466,6 +3466,7 @@ MESSAGES.update({
     "内网连接设置": "Database Connection Settings",
     "连接设置": "Connection Settings",
     "连接名": "Connection name",
+    "已保存的连接": "Saved connections",
     "选择连接": "Select a connection",
     "新增连接": "New Connection",
     "例如 测试环境": "e.g. Test environment",

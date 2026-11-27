@@ -200,17 +200,20 @@ class DatabaseReporting(QObject):
         if not automatic or not self._scope_loaded:
             self._probe(None, "", automatic=automatic)
 
-    @Slot(str)
+    @Slot(str, result=bool)
     def selectConnection(self, profile_id):
-        if self._busy or profile_id == self._profile_id:
-            return
+        if self._busy:
+            return False
+        if profile_id == self._profile_id:
+            return True
         try:
             self._adopt_catalog(database.select_profile(profile_id))
         except ValueError as exc:
             self.connectionsChanged.emit()
             self._feedback(str(exc), "error")
-            return
+            return False
         self._probe(None, "", automatic=True)
+        return True
 
     @Slot("QVariantMap", str)
     def testConnection(self, settings, password):

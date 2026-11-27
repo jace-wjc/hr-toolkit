@@ -66,30 +66,14 @@ Card {
             enabled: panel.actionsEnabled && !panel.backend.busy
             RowLayout {
                 width: parent.width
-                Label { text: Ui.text("连接名"); color: Ui.color("text") }
-                AppComboBox {
-                    objectName: "attendanceConnectionPicker"
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    Accessible.name: Ui.text("连接名")
-                    model: panel.backend.connections
-                    textRole: "name"
-                    translateOptions: false
-                    currentIndex: panel.backend.activeConnectionIndex
-                    displayText: currentIndex < 0 ? Ui.text("选择连接") : currentText
-                    enabled: count > 0
-                    onActivated: function(index) { panel.backend.selectConnection(panel.backend.connections[index].id) }
-                }
-                AppButton { text: "连接设置"; variant: "link"; onClicked: connectionDialog.showSettings() }
-            }
-            RowLayout {
-                width: parent.width
                 Label { text: Ui.text("统计月份"); color: Ui.color("text") }
                 AppTextField {
                     text: panel.saved.month || ""; placeholderText: "YYYY-MM"; implicitWidth: 115
                     onEditingFinished: panel.backend.setValue("month", text.trim())
                 }
                 AppButton { text: "刷新部门"; variant: "link"; onClicked: panel.backend.refresh() }
+                Item { Layout.fillWidth: true }
+                AppButton { text: "连接设置"; variant: "link"; onClicked: connectionDialog.showSettings() }
             }
             Label { text: Ui.text("单位"); color: Ui.color("text") }
             AppComboBox {

@@ -39,6 +39,19 @@ AppDialog {
         advanced = false
         operation = ""
     }
+    function selectSavedConnection(index) {
+        var selected = backend.connections[index]
+        if (!selected)
+            return
+        var changed = index !== backend.activeConnectionIndex
+        if (backend.selectConnection(selected.id)) {
+            loadDraft(backend.settings())
+            if (changed)
+                operation = "switch"
+        } else {
+            operation = "switch"
+        }
+    }
     function submit(action) {
         var settings = {
             id: current.id || "", revision: current.revision || "", name: connectionName.text,
@@ -78,10 +91,22 @@ AppDialog {
             contentWidth: availableWidth
             Column {
                 width: scroll.availableWidth; spacing: 8; enabled: !dialog.backend.busy
+                Label { text: Ui.text("已保存的连接"); color: Ui.color("text") }
                 RowLayout {
                     width: parent.width
-                    Label { text: Ui.text("连接名"); color: Ui.color("text") }
-                    Item { Layout.fillWidth: true }
+                    AppComboBox {
+                        objectName: "attendanceConnectionPicker"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Accessible.name: Ui.text("已保存的连接")
+                        model: dialog.backend.connections
+                        textRole: "name"
+                        translateOptions: false
+                        currentIndex: dialog.current.id ? dialog.backend.activeConnectionIndex : -1
+                        displayText: currentIndex < 0 ? Ui.text("选择连接") : currentText
+                        enabled: count > 0
+                        onActivated: function(index) { dialog.selectSavedConnection(index) }
+                    }
                     AppButton {
                         visible: !!dialog.current.id
                         text: "新增连接"
@@ -92,6 +117,7 @@ AppDialog {
                         }
                     }
                 }
+                Label { text: Ui.text("连接名"); color: Ui.color("text") }
                 AppTextField {
                     id: connectionName
                     width: parent.width
