@@ -66,14 +66,30 @@ Card {
             enabled: panel.actionsEnabled && !panel.backend.busy
             RowLayout {
                 width: parent.width
+                Label { text: Ui.text("连接名"); color: Ui.color("text") }
+                AppComboBox {
+                    objectName: "attendanceConnectionPicker"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Accessible.name: Ui.text("连接名")
+                    model: panel.backend.connections
+                    textRole: "name"
+                    translateOptions: false
+                    currentIndex: panel.backend.activeConnectionIndex
+                    displayText: currentIndex < 0 ? Ui.text("选择连接") : currentText
+                    enabled: count > 0
+                    onActivated: function(index) { panel.backend.selectConnection(panel.backend.connections[index].id) }
+                }
+                AppButton { text: "连接设置"; variant: "link"; onClicked: connectionDialog.showSettings() }
+            }
+            RowLayout {
+                width: parent.width
                 Label { text: Ui.text("统计月份"); color: Ui.color("text") }
                 AppTextField {
                     text: panel.saved.month || ""; placeholderText: "YYYY-MM"; implicitWidth: 115
                     onEditingFinished: panel.backend.setValue("month", text.trim())
                 }
                 AppButton { text: "刷新部门"; variant: "link"; onClicked: panel.backend.refresh() }
-                Item { Layout.fillWidth: true }
-                AppButton { text: "连接设置"; variant: "link"; onClicked: connectionDialog.showSettings() }
             }
             Label { text: Ui.text("单位"); color: Ui.color("text") }
             AppComboBox {
@@ -145,14 +161,14 @@ Card {
                         width: parent.width
                         property string keyName: modelData.k
                         Label { text: Ui.text(modelData.label); color: Ui.color("text") }
-                        AppTextField { Layout.fillWidth: true; implicitWidth: 94; placeholderText: "起 YYYY-MM-DD"; text: panel.saved[keyName+"_start"] || ""; onEditingFinished: panel.backend.setValue(keyName+"_start",text.trim()) }
-                        AppTextField { Layout.fillWidth: true; implicitWidth: 94; placeholderText: "止 YYYY-MM-DD"; text: panel.saved[keyName+"_end"] || ""; onEditingFinished: panel.backend.setValue(keyName+"_end",text.trim()) }
+                        AppTextField { Layout.fillWidth: true; implicitWidth: 94; placeholderText: Ui.text("起 YYYY-MM-DD"); text: panel.saved[keyName+"_start"] || ""; onEditingFinished: panel.backend.setValue(keyName+"_start",text.trim()) }
+                        AppTextField { Layout.fillWidth: true; implicitWidth: 94; placeholderText: Ui.text("止 YYYY-MM-DD"); text: panel.saved[keyName+"_end"] || ""; onEditingFinished: panel.backend.setValue(keyName+"_end",text.trim()) }
                     }
                 }
                 RowLayout {
                     width: parent.width
                     Label { text: Ui.text("提交截至"); color: Ui.color("text") }
-                    AppTextField { Layout.fillWidth: true; placeholderText: "默认运行时刻，可填 YYYY-MM-DD HH:MM:SS"; text: panel.saved.as_of || ""; onEditingFinished: panel.backend.setValue("as_of",text.trim()) }
+                    AppTextField { Layout.fillWidth: true; placeholderText: Ui.text("默认运行时刻，可填 YYYY-MM-DD HH:MM:SS"); text: panel.saved.as_of || ""; onEditingFinished: panel.backend.setValue("as_of",text.trim()) }
                 }
                 Flow {
                     width: parent.width; spacing: 8
@@ -168,7 +184,7 @@ Card {
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
             color: panel.backend.messageLevel === "error" ? Ui.color("error") : Ui.color("muted")
-            text: panel.backend.message
+            text: Ui.text(panel.backend.message)
         }
     }
     DatabaseConnectionDialog { id: connectionDialog; backend: panel.backend }

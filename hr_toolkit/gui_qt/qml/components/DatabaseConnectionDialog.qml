@@ -18,7 +18,13 @@ AppDialog {
     showCloseButton: !backend.busy
     closePolicy: backend.busy ? Popup.NoAutoClose : Popup.CloseOnEscape
     function showSettings() {
-        current = backend.settings()
+        loadDraft(backend.settings())
+        open()
+    }
+    function loadDraft(connection) {
+        backend.discardConnectionTest()
+        current = connection
+        connectionName.text = current.name || ""
         host.text = current.server || ""
         catalog.text = current.database || ""
         method.currentIndex = windows && current.windows_auth === false ? 1 : 0
@@ -32,10 +38,10 @@ AppDialog {
         }
         advanced = false
         operation = ""
-        open()
     }
     function submit(action) {
         var settings = {
+            id: current.id || "", revision: current.revision || "", name: connectionName.text,
             server: host.text, database: catalog.text, user: userField.text,
             windows_auth: dialog.useWindowsAuth, trust_certificate: trust.checked
         }
@@ -55,7 +61,15 @@ AppDialog {
         if (backend)
             backend.discardConnectionTest()
     }
-    Connections { target: dialog.backend; function onConfigSaved() { if (dialog.opened) password.clear() } }
+    Connections {
+        target: dialog.backend
+        function onConfigSaved(profileId, revision) {
+            if (dialog.opened) {
+                dialog.current = {id: profileId, revision: revision}
+                password.clear()
+            }
+        }
+    }
     contentItem: ColumnLayout {
         spacing: 10
         ScrollView {
@@ -64,8 +78,28 @@ AppDialog {
             contentWidth: availableWidth
             Column {
                 width: scroll.availableWidth; spacing: 8; enabled: !dialog.backend.busy
+                RowLayout {
+                    width: parent.width
+                    Label { text: Ui.text("连接名"); color: Ui.color("text") }
+                    Item { Layout.fillWidth: true }
+                    AppButton {
+                        visible: !!dialog.current.id
+                        text: "新增连接"
+                        variant: "link"
+                        onClicked: {
+                            dialog.loadDraft({})
+                            connectionName.forceActiveFocus()
+                        }
+                    }
+                }
+                AppTextField {
+                    id: connectionName
+                    width: parent.width
+                    Accessible.name: Ui.text("连接名")
+                    placeholderText: Ui.text("例如 测试环境")
+                }
                 Label { text: Ui.text("SQL Server 实例或地址"); color: Ui.color("text") }
-                AppTextField { id: host; width: parent.width; placeholderText: "主机名、主机名\\实例 或 地址,端口" }
+                AppTextField { id: host; width: parent.width; placeholderText: Ui.text("主机名、主机名\\实例 或 地址,端口") }
                 Label { text: Ui.text("数据库名称"); color: Ui.color("text") }
                 AppTextField { id: catalog; width: parent.width }
                 Label { text: Ui.text("身份验证"); color: Ui.color("text") }
@@ -74,10 +108,10 @@ AppDialog {
                     width: parent.width
                     model: dialog.windows ? ["Windows 当前账号", "SQL Server 账号"] : ["SQL Server 账号"]
                 }
-                AppTextField { id: userField; visible: !dialog.useWindowsAuth; width: parent.width; placeholderText: "用户名" }
+                AppTextField { id: userField; visible: !dialog.useWindowsAuth; width: parent.width; placeholderText: Ui.text("用户名") }
                 AppTextField {
                     id: password; visible: !dialog.useWindowsAuth; width: parent.width
-                    echoMode: TextInput.Password; placeholderText: "密码，沿用此连接已保存的密码可留空"
+                    echoMode: TextInput.Password; placeholderText: Ui.text("密码，沿用此连接已保存的密码可留空")
                 }
                 AppCheckBox { id: trust; text: "信任服务器证书"; }
                 AppButton { text: advanced ? "收起可选报表来源" : "配置可选报表来源"; variant: "link"; onClicked: advanced = !advanced }
@@ -97,7 +131,7 @@ AppDialog {
                         property string keyName: modelData.k
                         property alias value: viewField.text
                         Label { text: Ui.text(modelData.label); color: Ui.color("text") }
-                        AppTextField { id: viewField; width: parent.width; placeholderText: "架构名.对象名" }
+                        AppTextField { id: viewField; width: parent.width; placeholderText: Ui.text("架构名.对象名") }
                     }
                 }
             }
@@ -107,7 +141,7 @@ AppDialog {
             visible: !!dialog.operation && !!text
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: dialog.backend.message
+            text: Ui.text(dialog.backend.message)
             color: {
                 switch (dialog.backend.messageLevel) {
                 case "success": return Ui.color("accent")

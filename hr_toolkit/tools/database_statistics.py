@@ -324,8 +324,10 @@ def generate_database_reports(output_dir, *, selection, baseline_file=None, canc
     from hr_toolkit.tools.database_validation import write_validation
     o = options(selection)
     profile = connection.load_profile()
-    if not profile or o.get("profile_id") != profile.get("id"):
+    if (not profile or o.get("profile_id") != profile.get("id") or
+            o.get("profile_revision", o.get("profile_id")) != profile.get("revision", profile.get("id"))):
         raise ValueError("直连设置已更改，请刷新连接并重新选择部门。")
+    o["connection_name"] = profile.get("name") or profile.get("database", "")
     o["directory"] = profile.get("directory") or "dbo.Hxr_tDepart"
     o["staff"] = profile.get("staff","")
     def progress(step,text):

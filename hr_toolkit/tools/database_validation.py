@@ -169,7 +169,7 @@ def write_validation(path, product, baseline, o, env, statuses, notes, evidence,
     book = Workbook(write_only=True)
     desc = _sheet(book,"核验说明",["核验项","本批结果"])
     desc.column_dimensions["B"].width = 88
-    for label,value in [("环境",env["dbname"]),("数据库时间",env["observed"]),("兼容级别",env["compat"]),
+    for label,value in [("连接名",o.get("connection_name","")),("环境",env["dbname"]),("数据库时间",env["observed"]),("兼容级别",env["compat"]),
                         ("统计月份",o["month"]),("单位／部门",o["company"]+" / "+("全部部门" if o.get("all_departments") else o["dept"])),
                         ("含下级",str(bool(o.get("children")))),("考勤来源",o["attendance_source"]),
                         ("组织目录",o["directory"]),("汇报来源",o["report_source"]),

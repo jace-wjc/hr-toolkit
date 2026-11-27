@@ -27,6 +27,7 @@ ComboBox {
         leftPadding: 0
         rightPadding: 0
         text: control.translateOptions ? Ui.text(control.displayText) : control.displayText
+        textFormat: control.translateOptions ? Text.AutoText : Text.PlainText
         color: control.enabled ? Ui.color("text") : Ui.color("disabledText")
         font: control.font
         verticalAlignment: Text.AlignVCenter
@@ -80,6 +81,7 @@ ComboBox {
         contentItem: Text {
             id: optionLabel
             text: control.translateOptions ? Ui.text(control.textRole ? modelData[control.textRole] : modelData) : (control.textRole ? modelData[control.textRole] : modelData)
+            textFormat: control.translateOptions ? Text.AutoText : Text.PlainText
             color: Ui.color("text")
             font.pixelSize: 13
             verticalAlignment: Text.AlignVCenter

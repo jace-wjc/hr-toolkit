@@ -20,26 +20,61 @@ VIEWS = ("day_results", "month_results", "directory", "staff", "submissions", "r
 DRIVERS = ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server")
 _IDENTIFIER = re.compile(r"^[^\W\d]\w{0,127}$", re.UNICODE)
 _KEYCHAIN_SERVICE = b"HRToolkit.Attendance.SQLServer"
+_PROFILE_WRITE_LOCK = threading.Lock()
 
 
 def profile_path():
     return user_app_data_dir("config") / "HRToolkit" / "attendance-db.json"
 
 
-def load_profile():
+def _load_store():
     try:
         record = json.loads(profile_path().read_text(encoding="utf-8"))
         if not isinstance(record, dict):
             raise ValueError
+        if "profiles" not in record:
+            if not record:
+                return {"active_id": "", "profiles": {}}
+            # The first released format stored a single connection at the root.
+            profile_id = record["id"]
+            if not isinstance(profile_id, str) or not profile_id:
+                raise ValueError
+            record = dict(record, name=str(record.get("name") or record.get("database") or "SQL Server"),
+                          revision=profile_id)
+            return {"active_id": profile_id, "profiles": {profile_id: record}}
+        profiles, active = record["profiles"], record["active_id"]
+        if (not isinstance(profiles, dict) or not isinstance(active, str)
+                or bool(active) != bool(profiles) or (active and active not in profiles)
+                or any(not isinstance(profile, dict) or profile.get("id") != key
+                       or not all(isinstance(profile.get(field), str) and profile[field] for field in ("name", "revision"))
+                       for key, profile in profiles.items())):
+            raise ValueError
         return record
     except FileNotFoundError:
-        return {}
-    except (ValueError, OSError) as exc:
-        raise ValueError("无法打开直连配置，请重新保存连接设置。") from exc
+        return {"active_id": "", "profiles": {}}
+    except (KeyError, ValueError, OSError):
+        raise ValueError("无法读取已保存的连接，请检查本机连接配置。") from None
 
 
-def public_profile():
-    return {k: v for k, v in load_profile().items() if k not in {"protected_password", "keychain_id"}}
+def load_profile(profile_id=None):
+    store = _load_store()
+    return store["profiles"].get(store["active_id"] if profile_id is None else profile_id, {})
+
+
+def public_profile(profile_id=None):
+    return {k: v for k, v in load_profile(profile_id).items() if k not in {"protected_password", "keychain_id"}}
+
+
+def _catalog(store):
+    return {
+        "active_id": store["active_id"],
+        "entries": [{key: profile[key] for key in ("id", "name", "revision")}
+                    for profile in store["profiles"].values()],
+    }
+
+
+def profile_catalog():
+    return _catalog(_load_store())
 
 
 def _keychain_address(identifier):
@@ -115,14 +150,15 @@ def view_name(value):
 
 
 def make_profile(values, password, old):
-    profile = {key: str(values.get(key) or "").strip() for key in ("server", "database", "user", *VIEWS)}
+    profile = {key: str(values.get(key) or "").strip() for key in ("name", "server", "database", "user", *VIEWS)}
     if not profile["server"] or not profile["database"]:
         raise ValueError("请填写 SQL Server 实例和数据库名称。")
     if any("\0" in v for v in profile.values()) or "\0" in password:
         raise ValueError("连接信息含无效字符。")
     profile["windows_auth"] = bool(values.get("windows_auth", True))
     profile["trust_certificate"] = bool(values.get("trust_certificate", False))
-    profile["id"] = uuid.uuid4().hex
+    profile["id"] = old.get("id") or uuid.uuid4().hex
+    profile["revision"] = uuid.uuid4().hex
     if profile["windows_auth"]:
         if sys.platform != "win32":
             raise ValueError("请在此电脑选择「SQL Server 账号」并填写用户名和密码。")
@@ -146,34 +182,45 @@ def make_profile(values, password, old):
     return profile
 
 
-def save_profile(profile, *, password="", previous=None):
-    profile = dict(profile)
-    if password and not profile["windows_auth"]:
-        if sys.platform == "darwin":
-            profile["keychain_id"] = profile["id"]
-        elif sys.platform == "win32":
-            try:
-                import win32crypt
-                protected = win32crypt.CryptProtectData(password.encode("utf-8"), None, None, None, None, 1)
-            except Exception:
-                raise ValueError("Windows 无法保护数据库密码，请在当前 Windows 账号重新保存。") from None
-            profile["protected_password"] = base64.b64encode(protected).decode("ascii")
-    target = profile_path()
-    keychain_id = profile.get("keychain_id") if sys.platform == "darwin" else None
-    temp_path = None
-    stored_password = False
+@contextmanager
+def _locked_store():
+    if not _PROFILE_WRITE_LOCK.acquire(blocking=False):
+        raise ValueError("连接配置正在更新，请稍后重试。")
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        path = profile_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            handle = path.with_suffix(".lock").open("a+b")
+        except OSError:
+            raise ValueError("无法写入本机连接配置，请检查配置目录的写入权限。") from None
+        with handle:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    if not handle.seek(0, os.SEEK_END):
+                        handle.write(b"0")
+                        handle.flush()
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise ValueError("连接配置正在更新，请稍后重试。") from None
+            yield _load_store()
+    finally:
+        _PROFILE_WRITE_LOCK.release()
+
+
+def _write_store(store):
+    target = profile_path()
+    temp_path = None
+    try:
         fd, temp_path = tempfile.mkstemp(dir=str(target.parent), prefix=".attendance-")
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(profile, stream, ensure_ascii=False)
-        if keychain_id and password:
-            _mac_password(keychain_id, password=password)
-            stored_password = True
+            json.dump(store, stream, ensure_ascii=False)
         os.replace(temp_path, target)
     except OSError:
-        if stored_password:
-            _remove_mac_password(keychain_id)
         raise ValueError("无法写入本机连接配置，请检查配置目录的写入权限。") from None
     finally:
         if temp_path:
@@ -181,9 +228,59 @@ def save_profile(profile, *, password="", previous=None):
                 Path(temp_path).unlink(missing_ok=True)
             except OSError:
                 pass
-    older_keychain_id = (previous or {}).get("keychain_id")
-    if sys.platform == "darwin" and older_keychain_id and older_keychain_id != keychain_id:
-        _remove_mac_password(older_keychain_id)
+
+
+def select_profile(profile_id):
+    with _locked_store() as store:
+        if profile_id not in store["profiles"]:
+            raise ValueError("此连接已不可用，请重新选择。")
+        if store["active_id"] != profile_id:
+            store["active_id"] = profile_id
+            _write_store(store)
+        return _catalog(store)
+
+
+def save_profile(profile, *, password="", previous=None):
+    name = profile["name"]
+    if not name or any(char in name for char in "\r\n"):
+        raise ValueError("请输入单行连接名。")
+    profile = dict(profile)
+    profile_id = profile["id"]
+    new_key = None
+    if password and not profile["windows_auth"]:
+        if sys.platform == "darwin":
+            new_key = profile["revision"]
+            profile["keychain_id"] = new_key
+            _mac_password(new_key, password=password)
+        elif sys.platform == "win32":
+            try:
+                import win32crypt
+                protected = win32crypt.CryptProtectData(password.encode("utf-8"), None, None, None, None, 1)
+            except Exception:
+                raise ValueError("Windows 无法保护数据库密码，请在当前 Windows 账号重新保存。") from None
+            profile["protected_password"] = base64.b64encode(protected).decode("ascii")
+
+    try:
+        with _locked_store() as store:
+            profiles = store["profiles"]
+            existing = profiles.get(profile_id, {})
+            if existing.get("revision") != (previous or {}).get("revision"):
+                raise ValueError("连接配置已更改，请重新打开连接设置。")
+            if any(key != profile_id and item["name"].casefold() == name.casefold()
+                   for key, item in profiles.items()):
+                raise ValueError("连接名已存在，请使用其他名称。")
+            profiles[profile_id] = profile
+            store["active_id"] = profile_id
+            _write_store(store)
+            catalog = _catalog(store)
+    except BaseException:
+        if new_key:
+            _remove_mac_password(new_key)
+        raise
+    older_key = existing.get("keychain_id")
+    if sys.platform == "darwin" and older_key and older_key != profile.get("keychain_id"):
+        _remove_mac_password(older_key)
+    return catalog
 
 
 def _odbc_value(value):

@@ -13,11 +13,21 @@ from hr_toolkit import runlog
 from .compat import QFileDialog, QObject, Property, QSettings, Signal, Slot
 
 
+_FILTER_DEFAULTS = {
+    "company": "", "dept": "", "all_departments": False, "children": False,
+    "grain": "auto", "units": "legacy", "rest_unit": "days", "hours": 7,
+    "valid_months": 3, "remark_unit": "day", "out": False, "trip": False, "confirm": "all", "wage": "all",
+}
+_DATE_OVERRIDES = ("day_start", "day_end", "week_start", "week_end", "month_start", "month_end", "as_of")
+
+
 class DatabaseReporting(QObject):
     sourceChanged = Signal()
+    connectionsChanged = Signal()
+    activeConnectionChanged = Signal()
     stateChanged = Signal()
     scopeChanged = Signal()
-    configSaved = Signal()
+    configSaved = Signal(str, str)
     valuesRestored = Signal()
     logMessage = Signal(str, str)
     _probe_progress = Signal(str)
@@ -28,13 +38,14 @@ class DatabaseReporting(QObject):
         self._preferences = QSettings("HRToolkit", "AttendanceReports")
         self._direct = self._preferences.value("source", "files") == "database"
         last_month = date.today().replace(day=1) - timedelta(days=1)
-        self._values = {"month": last_month.strftime("%Y-%m"), "grain": "auto", "units": "legacy",
-                        "rest_unit": "days", "confirm": "all", "wage": "all", "hours": 7,
-                        "valid_months": 3, "remark_unit": "day", "company": "", "dept": ""}
+        self._values = dict(_FILTER_DEFAULTS, month=last_month.strftime("%Y-%m"), opening_mode="auto")
+        self._connections = []
         self._organisations = []
+        self._scope_loaded = False
         self._baseline = ""
         self._busy = False
         self._profile_id = ""
+        self._profile_revision = ""
         self._message = ""
         self._message_level = "info"
         self._flat_month = ""
@@ -76,10 +87,18 @@ class DatabaseReporting(QObject):
     def organisations(self):
         return self._organisations
 
+    @Property("QVariantList", notify=connectionsChanged)
+    def connections(self):
+        return self._connections
+
+    @Property(int, notify=connectionsChanged)
+    def activeConnectionIndex(self):
+        return next((index for index, item in enumerate(self._connections) if item["id"] == self._profile_id), -1)
+
     @Slot(result="QVariantMap")
     def settings(self):
         try:
-            return database.public_profile()
+            return database.public_profile(self._profile_id)
         except ValueError:
             return {}
 
@@ -92,13 +111,10 @@ class DatabaseReporting(QObject):
         new_month = key == "month" and value != self._values["month"]
         self._values[key] = value
         if new_month:
-            self._values["opening_mode"] = "auto"
-            for field in ("day_start","day_end","week_start","week_end","month_start","month_end","as_of"):
-                self._values.pop(field,None)
-            self._baseline = ""
+            self._reset_overrides()
             self.stateChanged.emit()
             self.valuesRestored.emit()
-        if self._profile_id and key in self._saved_keys():
+        if self._profile_id and key in _FILTER_DEFAULTS:
             self._preferences.setValue(self._profile_id+"/"+key, value)
         if key == "month" and self._flat_month and self._flat_month != value:
             self._clear_scope()
@@ -106,19 +122,54 @@ class DatabaseReporting(QObject):
 
     def _clear_scope(self):
         self._organisations = []
-        self._values.update(company="", dept="")
         self._flat_month = ""
-        self._profile_id = ""
+        self._scope_loaded = False
         self.scopeChanged.emit()
 
-    @staticmethod
-    def _saved_keys():
-        return ("company","dept","all_departments","children","grain","units","rest_unit","hours",
-                "valid_months","remark_unit","out","trip","confirm","wage")
+    def _reset_overrides(self):
+        self._values["opening_mode"] = "auto"
+        for field in _DATE_OVERRIDES:
+            self._values.pop(field, None)
+        self._baseline = ""
+
+    def _adopt_catalog(self, catalog):
+        entries = catalog["entries"]
+        identifier = catalog["active_id"]
+        revision = next((item["revision"] for item in entries if item["id"] == identifier), "")
+        changed = (identifier, revision) != (self._profile_id, self._profile_revision)
+        entries_changed = entries != self._connections
+        self._connections = entries
+        if changed:
+            self._profile_id, self._profile_revision = identifier, revision
+            self._reset_overrides()
+            self._values.update(_FILTER_DEFAULTS)
+            if identifier:
+                for key, default in _FILTER_DEFAULTS.items():
+                    setting = identifier + "/" + key
+                    if self._preferences.contains(setting):
+                        self._values[key] = self._preferences.value(setting, default, type=type(default))
+            self._clear_scope()
+            self.valuesRestored.emit()
+            self.activeConnectionChanged.emit()
+        if entries_changed or changed:
+            self.connectionsChanged.emit()
+
+    def _use_scope(self, month, rows):
+        self._organisations = rows
+        self._scope_loaded = True
+        self._flat_month = month if not rows or rows[0].get("flat") else ""
+        if not any(r["company"] == self._values["company"] and
+                   (self._values.get("all_departments") or r["dept"] == self._values["dept"]) for r in rows):
+            self._values.update(company="", dept="")
+        self.scopeChanged.emit()
 
     @Slot()
     def chooseBaseline(self):
-        path, _ = QFileDialog.getOpenFileName(None, "选择同一环境、同一范围的核验表", "", "Excel (*.xlsx *.xlsm)")
+        dialog_args = (None, "选择同一环境、同一范围的核验表", "", "Excel (*.xlsx *.xlsm)")
+        if self.parent() is not None:
+            path, _ = self.parent().presentation.file_dialog(QFileDialog.getOpenFileName, *dialog_args)
+        else:
+            path, _ = QFileDialog.getOpenFileName(*dialog_args)
         if path:
             self._baseline = path
             self.stateChanged.emit()
@@ -130,12 +181,36 @@ class DatabaseReporting(QObject):
 
     @Slot()
     def activate(self):
-        if self._direct and not self._profile_id and not self._busy:
-            self._probe(None, "", automatic=True)
+        if self._direct:
+            self._refresh(automatic=True)
 
     @Slot()
     def refresh(self):
-        self._probe(None, "")
+        self._refresh()
+
+    def _refresh(self, *, automatic=False):
+        if self._busy:
+            return
+        try:
+            self._adopt_catalog(database.profile_catalog())
+        except ValueError as exc:
+            self._clear_scope()
+            self._feedback(str(exc), "error")
+            return
+        if not automatic or not self._scope_loaded:
+            self._probe(None, "", automatic=automatic)
+
+    @Slot(str)
+    def selectConnection(self, profile_id):
+        if self._busy or profile_id == self._profile_id:
+            return
+        try:
+            self._adopt_catalog(database.select_profile(profile_id))
+        except ValueError as exc:
+            self.connectionsChanged.emit()
+            self._feedback(str(exc), "error")
+            return
+        self._probe(None, "", automatic=True)
 
     @Slot("QVariantMap", str)
     def testConnection(self, settings, password):
@@ -157,32 +232,33 @@ class DatabaseReporting(QObject):
         tested_scope = self._tested_scope
 
         def work():
-            previous = self._load_profile(editing=True)
+            previous = self._edit_record(settings)
             profile = database.make_profile(settings, password, previous)
             rows = []
             if tested_scope and tested_scope[0] == self._test_signature(profile, password, previous, month):
                 rows = tested_scope[1]
-            database.save_profile(profile, password=password, previous=previous)
-            message = "连接配置已保存。"
-            message += "请选择统计单位和部门。" if rows else "点击「刷新部门」获取单位和部门。"
-            return (profile["id"], month, rows), message, "success"
+            catalog = database.save_profile(profile, password=password, previous=previous)
+            next_step = "请选择统计单位和部门。" if rows else "点击「刷新部门」获取单位和部门。"
+            return (catalog, month, rows), f"连接配置已保存。\n{next_step}", "success"
 
         self._start_operation("save", "保存连接配置", work)
 
     @staticmethod
-    def _load_profile(*, editing):
-        try:
-            return database.load_profile()
-        except ValueError:
-            if editing:
-                return {}
-            raise
+    def _edit_record(settings):
+        profile_id = str(settings.get("id") or "")
+        if not profile_id:
+            return {}
+        previous = database.load_profile(profile_id)
+        if not previous or previous["revision"] != settings.get("revision"):
+            raise ValueError("连接配置已更改，请重新打开连接设置。")
+        return previous
 
     def _test_signature(self, profile, password, previous, month):
         # Cache the scope for the exact tested draft, without retaining the password.
         fields = {key: value for key, value in profile.items()
-                  if key not in {"id", "protected_password", "keychain_id"}}
-        payload = json.dumps((fields, password, previous.get("id"), month), ensure_ascii=False, sort_keys=True)
+                  if key not in {"id", "revision", "name", "protected_password", "keychain_id"}}
+        payload = json.dumps((fields, password, previous.get("id"), previous.get("revision"), month),
+                             ensure_ascii=False, sort_keys=True)
         return hmac.digest(self._test_key, payload.encode("utf-8"), "sha256")
 
     def _probe(self, settings, password, *, automatic=False):
@@ -199,12 +275,16 @@ class DatabaseReporting(QObject):
                 return
             first = following = None
         try:
-            previous = self._load_profile(editing=testing)
+            previous = self._edit_record(settings) if testing else database.load_profile()
         except ValueError as exc:
             self._feedback(str(exc), "error")
             return
         if not testing and not previous:
             self._feedback("首次使用请打开「连接设置」，填写内网连接。", "info", log=not automatic)
+            return
+        if not testing and (previous["id"], previous["revision"]) != (self._profile_id, self._profile_revision):
+            self._clear_scope()
+            self._feedback("当前连接已变更，请刷新部门。", "warning")
             return
 
         def work():
@@ -218,22 +298,22 @@ class DatabaseReporting(QObject):
                     try:
                         rows = database.organisations(db, first, following, profile)
                     except ValueError as exc:
-                        issue = f"单位和部门查询失败。{exc}"
+                        issue = f"单位和部门查询失败。\n{exc}"
             message = "测试连接成功。" if testing else "数据库连接成功。"
             if issue:
-                message += issue
+                message += "\n" + issue
             elif not rows:
-                message += "当前无可选单位和部门，请核对统计月份和查询权限。"
+                message += "\n当前无可选单位和部门，请核对统计月份和查询权限。"
             else:
                 companies = {row["company"] for row in rows}
                 departments = {(row["company"], row["dept"]) for row in rows}
-                message += f"可选 {len(companies)} 个单位、{len(departments)} 个部门。"
+                message += f"\n可选 {len(companies)} 个单位、{len(departments)} 个部门。"
                 if rows[0].get("flat"):
-                    message += "范围来自当月考勤，按平级部门选择。"
+                    message += "\n范围来自当月考勤，按平级部门选择。"
             if testing:
                 result = (self._test_signature(profile, password, previous, month), rows) if rows else None
             else:
-                result = (profile["id"], month, rows)
+                result = (month, rows)
             return result, message, "success" if rows else "warning"
 
         if testing:
@@ -252,9 +332,9 @@ class DatabaseReporting(QObject):
             except Exception as exc:
                 result, level = None, "error"
                 detail = str(exc) if isinstance(exc, ValueError) else f"发生 {type(exc).__name__}。"
-                message = f"{label}失败。{detail}"
+                message = f"{label}失败。\n{detail}"
             try:
-                self._finished.emit(result, f"{message}（用时 {monotonic() - started:.1f} 秒）", action, level)
+                self._finished.emit(result, f"{message}\n用时 {monotonic() - started:.1f} 秒", action, level)
             except RuntimeError:
                 pass  # The application closed during the worker operation.
 
@@ -282,29 +362,15 @@ class DatabaseReporting(QObject):
         self._busy = False
         if action == "test":
             self._tested_scope = result
+        elif action == "save" and result:
+            catalog, month, rows = result
+            self._adopt_catalog(catalog)
+            if rows:
+                self._use_scope(month, rows)
+            self._tested_scope = None
+            self.configSaved.emit(self._profile_id, self._profile_revision)
         elif result:
-            profile_id, month, rows = result
-            if profile_id != self._profile_id:
-                defaults = {"company":"","dept":"","all_departments":False,"children":False,"grain":"auto","units":"legacy",
-                            "rest_unit":"days","hours":7,"valid_months":3,"remark_unit":"day","out":False,"trip":False,
-                            "confirm":"all","wage":"all","opening_mode":"auto"}
-                self._values.update(defaults)
-                for key in self._saved_keys():
-                    setting = profile_id+"/"+key
-                    if self._preferences.contains(setting):
-                        self._values[key] = self._preferences.value(setting, defaults[key], type=type(defaults[key]))
-                self._baseline = ""
-                self.valuesRestored.emit()
-            self._profile_id = profile_id
-            self._organisations = rows
-            self._flat_month = month if not rows or rows[0].get("flat") else ""
-            if not any(r["company"] == self._values["company"] and
-                       (self._values.get("all_departments") or r["dept"] == self._values["dept"]) for r in rows):
-                self._values.update(company="", dept="")
-            self.scopeChanged.emit()
-            if action == "save":
-                self._tested_scope = None
-                self.configSaved.emit()
+            self._use_scope(*result)
         elif action == "refresh":
             self._clear_scope()
         self._feedback(message, level)
@@ -319,5 +385,6 @@ class DatabaseReporting(QObject):
         if not any(r["company"] == self._values["company"] and
                    (self._values.get("all_departments") or r["dept"] == self._values["dept"]) for r in self._organisations):
             raise ValueError("请选择本次统计的单位和部门。")
-        return {"database_selection": dict(self._values, profile_id=self._profile_id),
+        return {"database_selection": dict(self._values, profile_id=self._profile_id,
+                                           profile_revision=self._profile_revision),
                 "database_baseline": self._baseline}
