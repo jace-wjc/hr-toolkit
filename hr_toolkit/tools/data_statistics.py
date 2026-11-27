@@ -2369,6 +2369,9 @@ def _write_output_workbook(
     remark_unit: str = REMARK_UNIT_DAY,
     attendance_history_period: str | None = None,
     attendance_period: str | None = None,
+    source_notes: dict[str, str] | None = None,
+    provisional_balance: bool = False,
+    environment_key: str | None = None,
 ) -> None:
     template_path = _copy_template(temp_dir)
     workbook = load_workbook(template_path)
@@ -2405,8 +2408,35 @@ def _write_output_workbook(
             report_exceptions,
             cancelled=cancelled,
         )
+        if source_notes is not None:
+            if provisional_balance:
+                for cell in attendance_ws[2]:
+                    if cell.value == "累计剩余加班天数":
+                        cell.value = "本期净加班天数（未含期初）"
+                        break
+            for sheet_name, note in source_notes.items():
+                ws = workbook[sheet_name]
+                if sheet_name.endswith("明细"):
+                    if ws.cell(2, 1).value is None:
+                        ws.cell(2, 1).value = note
+                        ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=ws.max_column)
+                    else:
+                        ws.cell(1, 1).comment = Comment(note, "HR Toolkit")
+                else:
+                    ws["A1"] = note
+            # Database strings (including HR names and native record IDs) are data.
+            for ws in workbook:
+                balance_col = next((c.column for c in ws[2] if c.value in {"累计剩余加班天数", "本期净加班天数（未含期初）"}), None) if ws is attendance_ws else None
+                for cells in ws.iter_rows(min_row=2):
+                    if type(cells[0].value) is not int:
+                        continue
+                    for cell in cells:
+                        if cell.data_type == "f" and cell.column != balance_col:
+                            cell.data_type = "s"
         if attendance_history_period or attendance_period:
             workbook.custom_doc_props.append(StringProperty(name=_ATTENDANCE_PERIOD_PROPERTY, value=attendance_history_period or attendance_period))
+        if environment_key:
+            workbook.custom_doc_props.append(StringProperty(name="HRToolkitReportEnvironment", value=environment_key))
         if attendance_summaries:
             workbook.custom_doc_props.append(StringProperty(name=_ATTENDANCE_RULES_PROPERTY, value=json.dumps([
                 {"person": [item.company, item.department, item.name], "valid_months": item.overtime_valid_months,

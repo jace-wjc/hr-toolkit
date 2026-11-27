@@ -28,6 +28,7 @@ ApplicationWindow {
     flags: Qt.Window
     property bool nativeTitleIntegrated: false
     readonly property alias sidebarPanel: sidebar
+    readonly property bool databaseMode: controller.currentTool === "data_statistics" && controller.databaseReporting.direct
     Binding {
         target: root.contentItem
         property: "enabled"
@@ -688,80 +689,115 @@ ApplicationWindow {
                         }
                         Text {
                             width: parent.width
-                            text: Ui.text(controller.toolDescription)
+                            text: Ui.text(root.databaseMode ? "按月份和部门生成考勤与员工周月报。" : controller.toolDescription)
                             color: root.textMuted
                             font.pixelSize: 13
                             wrapMode: Text.Wrap
                         }
                     }
-                    AppButton {
-                        objectName: "tutorialButton"
-                        text: "使用教程"
-                        variant: "link"
-                        onClicked: helpDialog.open()
-                    }
-                    AppButton {
-                        text: "地区编号维护"
-                        visible: controller.currentTool === "archive_import" || controller.currentTool === "personnel_change_merge"
-                        enabled: controller.hasProject && controller.selectionEnabled
-                        variant: "link"
-                        onClicked: regionCodeDialog.open()
-                    }
-                    AppButton {
-                        objectName: "releaseNotesButton"
-                        text: "更新记录"
-                        variant: "link"
-                        enabled: !controller.updateBusy
-                        onClicked: controller.showReleaseNotes()
-                    }
-                    AppButton {
-                        id: downloadLinkButton
-                        objectName: "downloadLinkButton"
-                        text: controller.downloadLinkBusy ? "正在获取地址…" : "复制下载地址"
-                        variant: "link"
-                        enabled: !controller.downloadLinkBusy
-                        onClicked: downloadLinkMenu.open()
-                        ToolTip.visible: hovered
-                        ToolTip.text: Ui.text("复制最新版安装包地址，发给同事下载")
-                        Popup {
-                            id: downloadLinkMenu
-                            x: downloadLinkButton.width - width
-                            y: downloadLinkButton.height + 4
-                            width: 304
-                            padding: 12
-                            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-                            background: Rectangle { color: Ui.color("surface"); radius: 9; border.color: Ui.color("border") }
-                            contentItem: ColumnLayout {
-                                spacing: 8
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: Ui.text("选择同事电脑的系统")
-                                    font.pixelSize: 12
-                                    color: root.textMuted
-                                }
-                                AppButton {
-                                    Layout.fillWidth: true
-                                    text: "Windows 7（64 位）"
-                                    onClicked: { downloadLinkMenu.close(); controller.copyLatestDownloadUrl("win7") }
-                                }
-                                AppButton {
-                                    Layout.fillWidth: true
-                                    text: "Windows 10 / 11（64 位）"
-                                    onClicked: { downloadLinkMenu.close(); controller.copyLatestDownloadUrl("windows") }
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: Ui.text("请务必按接收方电脑的系统选择链接：Windows 7 必须使用 Win7 安装包，切勿下载或安装 Win10/11 安装包；Windows 10/11 请使用对应的 Win10/11 安装包。")
-                                    wrapMode: Text.Wrap
-                                    font.pixelSize: 12
-                                    color: Ui.color("warning4")
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: Ui.text("此处仅提供 Windows 安装包；Mac 及其他系统的安装包，请联系管理员获取。\n每次获取最新版地址，复制后可直接分享。")
-                                    wrapMode: Text.Wrap
-                                    font.pixelSize: 11
-                                    color: root.textMuted
+                    Column {
+                        Layout.alignment: attendanceSourceRow.visible ? Qt.AlignTop : Qt.AlignVCenter
+                        Layout.topMargin: attendanceSourceRow.visible ? 4 : 0
+                        spacing: 6
+
+                        Row {
+                            id: attendanceSourceRow
+                            anchors.right: parent.right
+                            visible: controller.currentTool === "data_statistics"
+                            spacing: 8
+
+                            Label {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: Ui.text("数据来源")
+                                color: root.textMain
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+                            AppComboBox {
+                                objectName: "attendanceSourceMode"
+                                Accessible.name: Ui.text("数据来源")
+                                width: 134
+                                model: ["文件导入", "数据库直连"]
+                                currentIndex: controller.databaseReporting.direct ? 1 : 0
+                                enabled: controller.selectionEnabled && !controller.databaseReporting.busy
+                                onActivated: function(index) { controller.databaseReporting.setDirect(index === 1) }
+                            }
+                        }
+
+                        Row {
+                            anchors.right: parent.right
+                            spacing: 10
+
+                            AppButton {
+                                objectName: "tutorialButton"
+                                text: "使用教程"
+                                variant: "link"
+                                onClicked: helpDialog.open()
+                            }
+                            AppButton {
+                                text: "地区编号维护"
+                                visible: controller.currentTool === "archive_import" || controller.currentTool === "personnel_change_merge"
+                                enabled: controller.hasProject && controller.selectionEnabled
+                                variant: "link"
+                                onClicked: regionCodeDialog.open()
+                            }
+                            AppButton {
+                                objectName: "releaseNotesButton"
+                                text: "更新记录"
+                                variant: "link"
+                                enabled: !controller.updateBusy
+                                onClicked: controller.showReleaseNotes()
+                            }
+                            AppButton {
+                                id: downloadLinkButton
+                                objectName: "downloadLinkButton"
+                                text: controller.downloadLinkBusy ? "正在获取地址…" : "复制下载地址"
+                                variant: "link"
+                                enabled: !controller.downloadLinkBusy
+                                onClicked: downloadLinkMenu.open()
+                                ToolTip.visible: hovered
+                                ToolTip.text: Ui.text("复制最新版安装包地址，发给同事下载")
+                                Popup {
+                                    id: downloadLinkMenu
+                                    x: downloadLinkButton.width - width
+                                    y: downloadLinkButton.height + 4
+                                    width: 304
+                                    padding: 12
+                                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                                    background: Rectangle { color: Ui.color("surface"); radius: 9; border.color: Ui.color("border") }
+                                    contentItem: ColumnLayout {
+                                        spacing: 8
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: Ui.text("选择同事电脑的系统")
+                                            font.pixelSize: 12
+                                            color: root.textMuted
+                                        }
+                                        AppButton {
+                                            Layout.fillWidth: true
+                                            text: "Windows 7（64 位）"
+                                            onClicked: { downloadLinkMenu.close(); controller.copyLatestDownloadUrl("win7") }
+                                        }
+                                        AppButton {
+                                            Layout.fillWidth: true
+                                            text: "Windows 10 / 11（64 位）"
+                                            onClicked: { downloadLinkMenu.close(); controller.copyLatestDownloadUrl("windows") }
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: Ui.text("请务必按接收方电脑的系统选择链接：Windows 7 必须使用 Win7 安装包，切勿下载或安装 Win10/11 安装包；Windows 10/11 请使用对应的 Win10/11 安装包。")
+                                            wrapMode: Text.Wrap
+                                            font.pixelSize: 12
+                                            color: Ui.color("warning4")
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: Ui.text("此处仅提供 Windows 安装包；Mac 及其他系统的安装包，请联系管理员获取。\n每次获取最新版地址，复制后可直接分享。")
+                                            wrapMode: Text.Wrap
+                                            font.pixelSize: 11
+                                            color: root.textMuted
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -829,8 +865,15 @@ ApplicationWindow {
                         x: Math.max(0, (mainScroll.availableWidth - width) / 2)
                         spacing: 14
 
+                        Loader {
+                            width: contentColumn.width
+                            active: root.databaseMode
+                            visible: active
+                            sourceComponent: Component { DatabaseSourcePanel {} }
+                        }
                         Card {
                             id: primaryUploadCard
+                            visible: !root.databaseMode
                             width: contentColumn.width
                             height: uploadColumn.implicitHeight + 32
                             Column {
@@ -1007,7 +1050,7 @@ ApplicationWindow {
                                 objectName: "primaryInputDropTarget"
                                 anchors.fill: parent; z: 2
                                 backend: controller; role: "input"
-                                canReceive: controller.selectionEnabled
+                                canReceive: controller.selectionEnabled && !root.databaseMode
                                 contextKey: controller.currentTool + ":" + controller.currentVariant
                             }
                         }
@@ -1026,7 +1069,7 @@ ApplicationWindow {
                                 anchors.bottomMargin: 22 + (needsHorizontalScroll ? 14 : 0)
                                 // Keep dates and the complete attendance options
                                 // row reachable without squeezing their controls.
-                                readonly property real minimumFormWidth: controller.currentTool === "data_statistics" ? Math.max(520, attendanceOptions.minimumContentWidth) : 0
+                                readonly property real minimumFormWidth: controller.currentTool === "data_statistics" && !root.databaseMode ? Math.max(520, attendanceOptions.minimumContentWidth) : 0
                                 readonly property bool needsHorizontalScroll: width < minimumFormWidth
                                 contentWidth: Math.max(width, minimumFormWidth)
                                 contentHeight: formColumn.implicitHeight
@@ -1059,7 +1102,7 @@ ApplicationWindow {
                                 Item {
                                     width: formColumn.width
                                     height: supportSelectionColumn.implicitHeight + 16
-                                    visible: controller.hasSupportField
+                                    visible: controller.hasSupportField && !root.databaseMode
                                     ColumnLayout {
                                         id: supportSelectionColumn
                                         anchors.fill: parent
@@ -1123,7 +1166,7 @@ ApplicationWindow {
                                         objectName: "supportInputDropTarget"
                                         anchors.fill: parent; z: 2
                                         backend: controller; role: "support"
-                                        canReceive: controller.selectionEnabled && controller.hasSupportField
+                                        canReceive: controller.selectionEnabled && controller.hasSupportField && !root.databaseMode
                                         contextKey: controller.currentTool + ":" + controller.currentVariant
                                     }
                                 }
@@ -1273,14 +1316,14 @@ ApplicationWindow {
 
                                 RowLayout {
                                     width: formColumn.width
-                                    visible: controller.currentTool === "data_statistics"
+                                    visible: controller.currentTool === "data_statistics" && !root.databaseMode
                                     spacing: 12
                                     Text { text: Ui.text("考勤设置"); color: root.textMain; font.pixelSize: 14; font.weight: Font.DemiBold }
                                     Rectangle { Layout.fillWidth: true; height: 1; color: root.border }
                                 }
 
                                 Repeater {
-                                    model: controller.currentTool === "material_collector" ? [] : root.formSnapshot.fields
+                                    model: controller.currentTool === "material_collector" || root.databaseMode ? [] : root.formSnapshot.fields
                                     delegate: Loader {
                                         width: formColumn.width
                                         readonly property bool groupedAttendanceField: controller.currentTool === "data_statistics"
@@ -1306,7 +1349,7 @@ ApplicationWindow {
                                     id: attendanceOptions
                                     objectName: "attendanceOptions"
                                     width: formColumn.width
-                                    visible: controller.currentTool === "data_statistics"
+                                    visible: controller.currentTool === "data_statistics" && !root.databaseMode
                                     spacing: 10
                                     readonly property var unitField: root.fieldById("remark_unit")
                                     readonly property var businessTripField: root.fieldById("include_business_trip")
@@ -1358,13 +1401,13 @@ ApplicationWindow {
 
                                 RowLayout {
                                     width: formColumn.width
-                                    visible: controller.currentTool === "data_statistics"
+                                    visible: controller.currentTool === "data_statistics" && !root.databaseMode
                                     spacing: 12
                                     Text { text: Ui.text("周月报设置"); color: root.textMain; font.pixelSize: 14; font.weight: Font.DemiBold }
                                     Rectangle { Layout.fillWidth: true; height: 1; color: root.border }
                                 }
                                 Repeater {
-                                    model: controller.currentTool === "data_statistics" ? [root.fieldById("week_range"), root.fieldById("month_range")] : []
+                                    model: controller.currentTool === "data_statistics" && !root.databaseMode ? [root.fieldById("week_range"), root.fieldById("month_range")] : []
                                     delegate: Loader {
                                         width: formColumn.width
                                         property var field: modelData
@@ -1406,14 +1449,15 @@ ApplicationWindow {
                                 // controller explains the required next step.  A
                                 // running action must also stay clickable so it can
                                 // always be stopped safely.
-                                enabled: controller.busy || (!controller.workspaceBusy && !controller.updateBlocksTools && !controller.selectionChecking)
+                                enabled: controller.busy || (!controller.workspaceBusy && !controller.updateBlocksTools && !controller.selectionChecking && !(root.databaseMode && controller.databaseReporting.busy))
                                 implicitWidth: Math.max(132, contentItem.implicitWidth + 26)
                                 implicitHeight: 40
                                 onClicked: controller.runOrCancel()
                             }
                             AppButton { text: "打开结果目录"; enabled: controller.canOpenLastResult; implicitWidth: Math.max(138, contentItem.implicitWidth + 26); implicitHeight: 40; onClicked: controller.openLastResult() }
                             AppButton { text: "打开报表"; visible: controller.canOpenPrimaryResult; enabled: !controller.busy; onClicked: controller.openPrimaryResult() }
-                            AppButton { objectName: "templateNameSettings"; text: "模板设置" + (controller.templateSavedProfileCount ? "（已记住 " + controller.templateSavedProfileCount + " 项）" : ""); visible: controller.supportsTemplateRules; enabled: !controller.busy && !controller.workspaceBusy; onClicked: controller.reviewTemplateRules() }
+                            AppButton { text: "打开核验表"; visible: root.databaseMode && controller.canOpenDatabaseValidation; enabled: !controller.busy; onClicked: controller.openDatabaseValidation() }
+                            AppButton { objectName: "templateNameSettings"; text: "模板设置" + (controller.templateSavedProfileCount ? "（已记住 " + controller.templateSavedProfileCount + " 项）" : ""); visible: controller.supportsTemplateRules && !root.databaseMode; enabled: !controller.busy && !controller.workspaceBusy; onClicked: controller.reviewTemplateRules() }
                             Text { visible: !!controller.lastRunText; text: Ui.text(controller.lastRunText); color: root.textMuted; font.pixelSize: 12 }
                             Item { Layout.fillWidth: true }
                         }

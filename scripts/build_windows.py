@@ -143,6 +143,9 @@ WIN7_PINNED_DISTRIBUTIONS = {
     "shiboken2": "5.15.2.1",
 }
 HIDDEN_IMPORTS = (
+    "hr_toolkit.tools.database_statistics",
+    "pyodbc",
+    "win32crypt",
     "PySide6.QtQml",
     "PySide6.QtWidgets",
     "pythoncom",
@@ -156,6 +159,9 @@ HIDDEN_IMPORTS = (
     "xlrd",
 )
 WIN7_HIDDEN_IMPORTS = (
+    "hr_toolkit.tools.database_statistics",
+    "pyodbc",
+    "win32crypt",
     "PySide2.QtQml",
     "PySide2.QtWidgets",
     "pythoncom",

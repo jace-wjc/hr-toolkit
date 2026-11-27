@@ -278,6 +278,8 @@ class ProjectRunCoordinator:
                 self._active_batch_id = batch_id
             if request.tool_id == "material_collector":
                 callbacks.log(f"开始 {request.tool_name}（资料库只读检索，原件保留在原目录）")
+            elif request.function_module == "hr_toolkit.tools.database_statistics":
+                callbacks.log(f"开始 {request.tool_name}（内网直连，按选定月份和部门生成统计及核验表）")
             else:
                 callbacks.log(
                     f"开始 {request.tool_name}（{len(sources)} 个资料来源，仅读取原文件，项目只保存结果）"
@@ -310,6 +312,8 @@ class ProjectRunCoordinator:
                   and getattr(request.function, "__module__", "") == "hr_toolkit.tools.data_statistics"
                   and getattr(request.function, "__name__", "") == "generate_data_statistics_reports"):
                 current_version_roles = frozenset({"existing_summary_path"})
+            elif request.function_module == "hr_toolkit.tools.database_statistics":
+                current_version_roles = frozenset({"baseline_file"})
             replacements = store.reference_run_sources(
                 batch_id,
                 sources,

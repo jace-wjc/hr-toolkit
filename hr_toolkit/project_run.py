@@ -25,6 +25,7 @@ SUPPORTING_PATH_ARGUMENTS = frozenset(
         "roster_source",
         "report_staff_path",
         "existing_summary_path",
+        "baseline_file",
         "template_path",
         "analysis_template_path",
         "excel_path",

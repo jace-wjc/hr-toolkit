@@ -79,6 +79,7 @@ from .form_specs import (
     spec_for,
     variants_for,
 )
+from .database_reporting import DatabaseReporting
 from .models import (
     AiAttachmentModel,
     AiChatModel,
@@ -206,6 +207,8 @@ class AppController(QObject):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self._database_reporting = DatabaseReporting(self)
+        self._database_reporting.sourceChanged.connect(self._attendance_source_changed)
         self._nav_id = "social_security"
         self._variants: dict[str, str] = dict(DEFAULT_VARIANTS)
         self._spec = spec_for(self._nav_id)
@@ -922,8 +925,13 @@ class AppController(QObject):
 
     @Property(bool, notify=lastResultChanged)
     def canOpenPrimaryResult(self) -> bool:
-        return (self.canOpenLastResult and len(self._result_files) == 1
+        return (self.canOpenLastResult and (len(self._result_files) == 1 or self.canOpenDatabaseValidation)
                 and self._result_files[0].suffix.lower() in EXCEL_SUFFIXES)
+
+    @Property(bool, notify=lastResultChanged)
+    def canOpenDatabaseValidation(self) -> bool:
+        return (self.canOpenLastResult and self._spec.tool_id == "data_statistics"
+                and len(self._result_files) == 2 and self._result_files[1].name == "直连核验.xlsx")
 
     def _notify_last_result_changed(self, *, force: bool = False) -> None:
         availability = (self.canOpenLastResult, self.canOpenPrimaryResult)
@@ -3986,6 +3994,16 @@ class AppController(QObject):
         except Exception as exc:
             return str(exc)
 
+    @constant_property(QObject)
+    def databaseReporting(self):
+        return self._database_reporting
+
+    @Slot()
+    def _attendance_source_changed(self):
+        if self._spec.tool_id == "data_statistics":
+            self._result_context = None
+            self._notify_last_result_changed(force=True)
+
     def _prepare_invocation(self, *, preview: bool, preview_result=None) -> None:
         if self._block_run_for_update():
             return
@@ -3996,6 +4014,12 @@ class AppController(QObject):
             values=dict(self._form_states[self._state_key()]),
             output_dir=self._project_path, preview=preview, preview_result=preview_result,
         )
+        if spec.tool_id == "data_statistics" and self._database_reporting.direct:
+            try:
+                kwargs["values"] = self._database_reporting.invocation_values()
+            except ValueError as exc:
+                self.notificationRequested.emit("数据库直连", str(exc), "warning")
+                return
         force_dialog = self._salary_force_next
         store = self._project_store
         event = threading.Event()
@@ -4791,7 +4815,7 @@ class AppController(QObject):
                 "name_rules": [dict(row) for row in self._name_rules],
                 "confirm_names": True, "reviewed_names": [dict(row) for row in self._name_reviewed]})
         from hr_toolkit.common.template_mapping import SUPPORTED_TOOLS
-        if invocation.tool_id in SUPPORTED_TOOLS:
+        if invocation.tool_id in SUPPORTED_TOOLS and invocation.function_module != "hr_toolkit.tools.database_statistics":
             self._template_settings_tool = invocation.tool_id
             rules = self._header_name_rules.get(invocation.tool_id, {})
             if self._template_session_snapshot == self._template_current_inputs() and self._template_session_rules is not None:
@@ -4821,7 +4845,7 @@ class AppController(QObject):
         self._result_notice_filter = "全部"
         self._notify_last_result_changed(force=True)
         self._run_progress_visible = (invocation.tool_id == "material_collector"
-                                      or invocation.function_module == "hr_toolkit.tools.rename_plan")
+                                      or invocation.function_module in {"hr_toolkit.tools.rename_plan", "hr_toolkit.tools.database_statistics"})
         self._run_progress_current = self._run_progress_total = 0
         self._run_progress_message = "正在准备项目资料，总量尚未确定"
         self._run_progress_started = self._run_progress_updated = time.monotonic()
@@ -4941,6 +4965,9 @@ class AppController(QObject):
             for assignment in payload.get("attendance_rule_summary", []):
                 self._append_log("考勤规则：" + str(assignment), "info")
         completion_message = "结果已安全保存到当前项目。"
+        if isinstance(payload, dict) and payload.get("database_status"):
+            states = payload["database_status"]
+            completion_message = "\n".join((states["考勤统计"], states["周月报统计"], "字段、范围及差异见《直连核验.xlsx》。"))
         if isinstance(payload, dict) and payload.get("rename_ledger"):
             completion_message = (f"已改名 {payload['operation_count']} 项，排除 {payload['excluded_count']} 项，"
                                   f"名称不变 {payload['unchanged_count']} 项。原目录未修改。\n"
@@ -6197,7 +6224,7 @@ class AppController(QObject):
         fields = {
             "social_security": ("detail_output_file", "detail_output_files", "summary_output_file"),
             "insurance_ledger": ("output_file", "roster_warning_file"),
-            "data_statistics": ("output_file",),
+            "data_statistics": ("output_file", "validation_file"),
             "salary_merge": ("output_file",),
             "personnel_change_merge": ("output_file", "output_files", "roster_output_file"),
             "roster_update": ("output_file",),
@@ -6229,8 +6256,16 @@ class AppController(QObject):
     def openPrimaryResult(self) -> None:
         if not self.canOpenPrimaryResult:
             return
+        self._open_report_file(self._result_files[0])
+
+    @Slot()
+    def openDatabaseValidation(self) -> None:
+        if self.canOpenDatabaseValidation:
+            self._open_report_file(self._result_files[1])
+
+    def _open_report_file(self, item: Path) -> None:
         try:
-            path = self._result_files[0].resolve(strict=True)
+            path = item.resolve(strict=True)
             path.relative_to(self._last_result_dir.resolve(strict=True))
             if not path.is_file():
                 raise ValueError("结果文件已不存在，请打开结果目录查看。")

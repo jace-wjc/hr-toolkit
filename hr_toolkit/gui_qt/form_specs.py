@@ -419,6 +419,21 @@ def build_invocation(
 ) -> ToolInvocation:
     """Validate UI state and map it to the exact existing business call."""
 
+    if spec.tool_id == "data_statistics" and "database_selection" in values:
+        from hr_toolkit.tools.database_statistics import options
+        selection = values["database_selection"]
+        try:
+            options(selection)
+        except ValueError as exc:
+            raise FormValidationError("统计条件", str(exc)) from exc
+        baseline = values.get("database_baseline")
+        if baseline and (not Path(baseline).is_file() or Path(baseline).suffix.lower() not in {".xlsx", ".xlsm"}):
+            raise FormValidationError("历史对照表", "所选 Excel 不存在或格式不支持，请重新选择或清除。")
+        return ToolInvocation(spec.nav_id, spec.variant, spec.tool_id, PROJECT_TOOL_NAMES[spec.tool_id],
+                              spec.group, "hr_toolkit.tools.database_statistics", "generate_database_reports",
+                              (output_dir,), {"selection": selection, "baseline_file": baseline or None},
+                              "考勤与周月报 · 数据库直连")
+
     try:
         inputs = _validated_inputs(spec, input_paths)
     except FormValidationError as exc:
