@@ -1,10 +1,15 @@
 """Desktop state for the attendance source selector and its background connection probe."""
 from __future__ import annotations
 
+import hmac
+import json
+import secrets
 import threading
 from datetime import date, timedelta
+from time import monotonic
 
 from hr_toolkit import attendance_db as database
+from hr_toolkit import runlog
 from .compat import QFileDialog, QObject, Property, QSettings, Signal, Slot
 
 
@@ -14,7 +19,9 @@ class DatabaseReporting(QObject):
     scopeChanged = Signal()
     configSaved = Signal()
     valuesRestored = Signal()
-    _probed = Signal(object, str, bool)
+    logMessage = Signal(str, str)
+    _probe_progress = Signal(str)
+    _finished = Signal(object, str, str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -29,8 +36,12 @@ class DatabaseReporting(QObject):
         self._busy = False
         self._profile_id = ""
         self._message = ""
+        self._message_level = "info"
         self._flat_month = ""
-        self._probed.connect(self._on_probe)
+        self._test_key = secrets.token_bytes(32)
+        self._tested_scope = None
+        self._probe_progress.connect(self._on_probe_progress)
+        self._finished.connect(self._on_finished)
 
     @Property(bool, notify=sourceChanged)
     def direct(self):
@@ -52,6 +63,10 @@ class DatabaseReporting(QObject):
     @Property(str, notify=stateChanged)
     def message(self):
         return self._message
+
+    @Property(str, notify=stateChanged)
+    def messageLevel(self):
+        return self._message_level
 
     @Property(str, notify=stateChanged)
     def baseline(self):
@@ -116,68 +131,158 @@ class DatabaseReporting(QObject):
     @Slot()
     def activate(self):
         if self._direct and not self._profile_id and not self._busy:
-            self.refresh()
+            self._probe(None, "", automatic=True)
 
     @Slot()
     def refresh(self):
         self._probe(None, "")
 
     @Slot("QVariantMap", str)
-    def saveAndTest(self, settings, password):
-        self._probe(dict(settings), password)
-
-    def _probe(self, settings, password):
+    def testConnection(self, settings, password):
         if self._busy:
             return
-        try:
-            month = self._values["month"]
-            first = date.fromisoformat(month + "-01")
-            following = (first.replace(day=28) + timedelta(days=4)).replace(day=1)
-            try:
-                previous = database.load_profile()
-            except ValueError:
-                if settings is None:
-                    raise
-                previous = {}
-            if settings is None and not previous:
-                raise ValueError("首次使用请打开「连接设置」，填写内网连接。")
-        except (TypeError, ValueError, OverflowError) as exc:
-            self._message = "统计月份请填写 YYYY-MM。" if isinstance(exc, OverflowError) or "isoformat" in str(exc) else str(exc)
-            self.stateChanged.emit()
+        self._tested_scope = None
+        self._probe(dict(settings), password)
+
+    @Slot()
+    def discardConnectionTest(self):
+        self._tested_scope = None
+
+    @Slot("QVariantMap", str)
+    def saveConnection(self, settings, password):
+        if self._busy:
             return
-        self._busy = True
-        self._message = "正在连接并获取单位和部门…"
-        self.stateChanged.emit()
+        settings = dict(settings)
+        month = self._values["month"]
+        tested_scope = self._tested_scope
 
         def work():
-            try:
-                profile = previous if settings is None else database.make_profile(settings, password, previous)
-                with database.session(profile) as db:
-                    env = database.environment(db)
-                    rows = database.organisations(db, first, following, profile)
-                if settings is not None:
-                    database.save_profile(profile)
-                message = f"已连接 {env['dbname']} · {len(rows)} 个组织"
-                if not rows:
-                    message += "。当月没有可选部门，请核对月份和组织查询权限。"
-                elif rows[0].get("flat"):
-                    message += "。范围来自当月考勤，仅支持指定部门。"
+            previous = self._load_profile(editing=True)
+            profile = database.make_profile(settings, password, previous)
+            rows = []
+            if tested_scope and tested_scope[0] == self._test_signature(profile, password, previous, month):
+                rows = tested_scope[1]
+            database.save_profile(profile, password=password, previous=previous)
+            message = "连接配置已保存。"
+            message += "请选择统计单位和部门。" if rows else "点击「刷新部门」获取单位和部门。"
+            return (profile["id"], month, rows), message, "success"
+
+        self._start_operation("save", "保存连接配置", work)
+
+    @staticmethod
+    def _load_profile(*, editing):
+        try:
+            return database.load_profile()
+        except ValueError:
+            if editing:
+                return {}
+            raise
+
+    def _test_signature(self, profile, password, previous, month):
+        # Cache the scope for the exact tested draft, without retaining the password.
+        fields = {key: value for key, value in profile.items()
+                  if key not in {"id", "protected_password", "keychain_id"}}
+        payload = json.dumps((fields, password, previous.get("id"), month), ensure_ascii=False, sort_keys=True)
+        return hmac.digest(self._test_key, payload.encode("utf-8"), "sha256")
+
+    def _probe(self, settings, password, *, automatic=False):
+        if self._busy:
+            return
+        testing = settings is not None
+        month = self._values["month"]
+        try:
+            first = date.fromisoformat(month + "-01")
+            following = (first.replace(day=28) + timedelta(days=4)).replace(day=1)
+        except (TypeError, ValueError, OverflowError):
+            if not testing:
+                self._feedback("统计月份请填写 YYYY-MM，再试一次。", "error", log=not automatic)
+                return
+            first = following = None
+        try:
+            previous = self._load_profile(editing=testing)
+        except ValueError as exc:
+            self._feedback(str(exc), "error")
+            return
+        if not testing and not previous:
+            self._feedback("首次使用请打开「连接设置」，填写内网连接。", "info", log=not automatic)
+            return
+
+        def work():
+            profile = database.make_profile(settings, password, previous) if testing else previous
+            rows, issue = [], ""
+            with database.session(profile, password=password or None, query_timeout=12) as db:
+                if first is None:
+                    issue = "统计月份无效，请填写 YYYY-MM 后刷新部门。"
+                else:
+                    self._probe_progress.emit("已连接 SQL Server，正在获取单位和部门…")
+                    try:
+                        rows = database.organisations(db, first, following, profile)
+                    except ValueError as exc:
+                        issue = f"单位和部门查询失败。{exc}"
+            message = "测试连接成功。" if testing else "数据库连接成功。"
+            if issue:
+                message += issue
+            elif not rows:
+                message += "当前无可选单位和部门，请核对统计月份和查询权限。"
+            else:
+                companies = {row["company"] for row in rows}
+                departments = {(row["company"], row["dept"]) for row in rows}
+                message += f"可选 {len(companies)} 个单位、{len(departments)} 个部门。"
+                if rows[0].get("flat"):
+                    message += "范围来自当月考勤，按平级部门选择。"
+            if testing:
+                result = (self._test_signature(profile, password, previous, month), rows) if rows else None
+            else:
                 result = (profile["id"], month, rows)
-            except Exception as exc:
-                result = None
-                message = str(exc) if isinstance(exc, ValueError) else "无法完成连接测试，请核对驱动、账号及本机配置。"
+            return result, message, "success" if rows else "warning"
+
+        if testing:
+            self._start_operation("test", "测试连接", work)
+        else:
+            self._start_operation("refresh", "刷新单位和部门", work)
+
+    def _start_operation(self, action, label, work):
+        started = monotonic()
+        self._busy = True
+        self._feedback(f"正在{label}…", "info")
+
+        def run():
             try:
-                self._probed.emit(result, message, settings is not None)
+                result, message, level = work()
+            except Exception as exc:
+                result, level = None, "error"
+                detail = str(exc) if isinstance(exc, ValueError) else f"发生 {type(exc).__name__}。"
+                message = f"{label}失败。{detail}"
+            try:
+                self._finished.emit(result, f"{message}（用时 {monotonic() - started:.1f} 秒）", action, level)
             except RuntimeError:
-                pass  # The user closed the application while ODBC was connecting.
+                pass  # The application closed during the worker operation.
 
-        threading.Thread(target=work, name="HRToolkit-database-probe", daemon=True).start()
+        try:
+            threading.Thread(target=run, name=f"HRToolkit-database-{action}", daemon=True).start()
+        except RuntimeError:
+            self._busy = False
+            self._feedback(f"无法启动「{label}」，请重试。", "error")
 
-    @Slot(object, str, bool)
-    def _on_probe(self, result, message, saving):
-        self._busy = False
+    def _feedback(self, message, level, *, log=True):
         self._message = message
-        if result:
+        self._message_level = level
+        self.stateChanged.emit()
+        if log:
+            line = f"考勤直连 · {message}"
+            runlog.log_line(line)
+            self.logMessage.emit(line, level)
+
+    @Slot(str)
+    def _on_probe_progress(self, message):
+        self._feedback(message, "info")
+
+    @Slot(object, str, str, str)
+    def _on_finished(self, result, message, action, level):
+        self._busy = False
+        if action == "test":
+            self._tested_scope = result
+        elif result:
             profile_id, month, rows = result
             if profile_id != self._profile_id:
                 defaults = {"company":"","dept":"","all_departments":False,"children":False,"grain":"auto","units":"legacy",
@@ -197,17 +302,20 @@ class DatabaseReporting(QObject):
                        (self._values.get("all_departments") or r["dept"] == self._values["dept"]) for r in rows):
                 self._values.update(company="", dept="")
             self.scopeChanged.emit()
-            if saving:
+            if action == "save":
+                self._tested_scope = None
                 self.configSaved.emit()
-        elif not saving:
+        elif action == "refresh":
             self._clear_scope()
-        self.stateChanged.emit()
+        self._feedback(message, level)
 
     def invocation_values(self):
         if self._busy:
-            raise ValueError("请等待连接测试和部门刷新完成。")
+            raise ValueError("请等待当前连接操作完成。")
         if not self._profile_id:
-            raise ValueError("请先在「连接设置」测试并保存连接，再选择单位和部门。")
+            raise ValueError("请在「连接设置」保存连接配置，再选择单位和部门。")
+        if not self._organisations:
+            raise ValueError("请先点击「刷新部门」，获取可选单位和部门。")
         if not any(r["company"] == self._values["company"] and
                    (self._values.get("all_departments") or r["dept"] == self._values["dept"]) for r in self._organisations):
             raise ValueError("请选择本次统计的单位和部门。")

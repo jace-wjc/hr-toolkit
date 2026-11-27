@@ -209,6 +209,7 @@ class AppController(QObject):
         super().__init__(parent)
         self._database_reporting = DatabaseReporting(self)
         self._database_reporting.sourceChanged.connect(self._attendance_source_changed)
+        self._database_reporting.logMessage.connect(self._append_log)
         self._nav_id = "social_security"
         self._variants: dict[str, str] = dict(DEFAULT_VARIANTS)
         self._spec = spec_for(self._nav_id)

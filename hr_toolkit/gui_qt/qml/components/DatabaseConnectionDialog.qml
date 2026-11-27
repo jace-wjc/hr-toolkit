@@ -7,6 +7,9 @@ AppDialog {
     property var backend
     property var current: ({})
     property bool advanced: false
+    property string operation: ""
+    readonly property bool windows: Qt.platform.os === "windows"
+    readonly property bool useWindowsAuth: windows && method.currentIndex === 0
     parent: Overlay.overlay
     anchors.centerIn: parent
     width: Math.min(520, parent ? parent.width - 32 : 520)
@@ -18,19 +21,41 @@ AppDialog {
         current = backend.settings()
         host.text = current.server || ""
         catalog.text = current.database || ""
-        method.currentIndex = current.windows_auth === false ? 1 : 0
+        method.currentIndex = windows && current.windows_auth === false ? 1 : 0
         userField.text = current.user || ""
         password.text = ""
         trust.checked = !!current.trust_certificate
         for (var i = 0; i < views.count; i++) {
             var row = views.itemAt(i)
-            row.value = current[row.keyName] || ""
+            if (row)
+                row.value = current[row.keyName] || ""
         }
         advanced = false
+        operation = ""
         open()
     }
-    onClosed: password.clear()
-    Connections { target: dialog.backend; function onConfigSaved() { if (dialog.opened) dialog.close() } }
+    function submit(action) {
+        var settings = {
+            server: host.text, database: catalog.text, user: userField.text,
+            windows_auth: dialog.useWindowsAuth, trust_certificate: trust.checked
+        }
+        for (var i = 0; i < views.count; i++) {
+            var row = views.itemAt(i)
+            if (row)
+                settings[row.keyName] = row.value
+        }
+        operation = action
+        if (action === "test")
+            backend.testConnection(settings, password.text)
+        else
+            backend.saveConnection(settings, password.text)
+    }
+    onClosed: {
+        password.clear()
+        if (backend)
+            backend.discardConnectionTest()
+    }
+    Connections { target: dialog.backend; function onConfigSaved() { if (dialog.opened) password.clear() } }
     contentItem: ColumnLayout {
         spacing: 10
         ScrollView {
@@ -44,10 +69,14 @@ AppDialog {
                 Label { text: Ui.text("数据库名称"); color: Ui.color("text") }
                 AppTextField { id: catalog; width: parent.width }
                 Label { text: Ui.text("身份验证"); color: Ui.color("text") }
-                AppComboBox { id: method; width: parent.width; model: ["Windows 当前账号", "SQL Server 账号"] }
-                AppTextField { id: userField; visible: method.currentIndex === 1; width: parent.width; placeholderText: "用户名" }
+                AppComboBox {
+                    id: method
+                    width: parent.width
+                    model: dialog.windows ? ["Windows 当前账号", "SQL Server 账号"] : ["SQL Server 账号"]
+                }
+                AppTextField { id: userField; visible: !dialog.useWindowsAuth; width: parent.width; placeholderText: "用户名" }
                 AppTextField {
-                    id: password; visible: method.currentIndex === 1; width: parent.width
+                    id: password; visible: !dialog.useWindowsAuth; width: parent.width
                     echoMode: TextInput.Password; placeholderText: "密码，沿用此连接已保存的密码可留空"
                 }
                 AppCheckBox { id: trust; text: "信任服务器证书"; }
@@ -73,23 +102,36 @@ AppDialog {
                 }
             }
         }
-        Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Ui.color("muted"); text: dialog.backend.message }
+        Label {
+            Layout.fillWidth: true
+            visible: !!dialog.operation && !!text
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: dialog.backend.message
+            color: {
+                switch (dialog.backend.messageLevel) {
+                case "success": return Ui.color("accent")
+                case "error": return Ui.color("error")
+                case "warning": return Ui.color("warning7")
+                default: return Ui.color("text")
+                }
+            }
+        }
         RowLayout {
             Layout.fillWidth: true
+            AppButton { text: "打开运行日志"; variant: "link"; visible: !!dialog.operation; onClicked: controller.openRunLog() }
             Item { Layout.fillWidth: true }
-            AppButton { text: "取消"; enabled: !dialog.backend.busy; onClicked: dialog.close() }
+            AppButton { text: "关闭"; enabled: !dialog.backend.busy; onClicked: dialog.close() }
             AppButton {
-                text: "测试并保存"; variant: "primary"; enabled: !dialog.backend.busy
-                onClicked: {
-                    var settings = {server:host.text, database:catalog.text, user:userField.text,
-                                    windows_auth:method.currentIndex===0, trust_certificate:trust.checked}
-                    for (var i = 0; i < views.count; i++) {
-                        var row = views.itemAt(i)
-                        settings[row.keyName] = row.value
-                    }
-                    dialog.backend.saveAndTest(settings, password.text)
-                    password.clear()
-                }
+                text: dialog.backend.busy && dialog.operation === "test" ? "正在测试…" : "测试连接"
+                enabled: !dialog.backend.busy
+                onClicked: dialog.submit("test")
+            }
+            AppButton {
+                text: dialog.backend.busy && dialog.operation === "save" ? "正在保存…" : "保存"
+                variant: "primary"
+                enabled: !dialog.backend.busy
+                onClicked: dialog.submit("save")
             }
         }
     }

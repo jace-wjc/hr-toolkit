@@ -164,7 +164,10 @@ Card {
         }
         Label {
             visible: !!text
-            width: parent.width; wrapMode: Text.Wrap; color: Ui.color("muted")
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            color: panel.backend.messageLevel === "error" ? Ui.color("error") : Ui.color("muted")
             text: panel.backend.message
         }
     }

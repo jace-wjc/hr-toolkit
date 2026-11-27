@@ -19,7 +19,7 @@ dependencies = [
     'rapidocr==3.9.2; python_version >= "3.13"',
     'onnxruntime==1.29.0; python_version >= "3.13"',
     'pywin32>=306; platform_system == "Windows"',
-    'pyodbc==5.2.0; platform_system == "Windows" and python_version >= "3.9"',
+    'pyodbc==5.2.0; (platform_system == "Windows" or platform_system == "Darwin") and python_version >= "3.9"',
 ]
 
 [project.scripts]

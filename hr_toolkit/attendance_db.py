@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import re
+import sys
 import tempfile
 import threading
 import uuid
@@ -18,6 +19,7 @@ from hr_toolkit.common.paths import user_app_data_dir
 VIEWS = ("day_results", "month_results", "directory", "staff", "submissions", "roster", "exceptions", "opening", "rules")
 DRIVERS = ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server")
 _IDENTIFIER = re.compile(r"^[^\W\d]\w{0,127}$", re.UNICODE)
+_KEYCHAIN_SERVICE = b"HRToolkit.Attendance.SQLServer"
 
 
 def profile_path():
@@ -37,7 +39,72 @@ def load_profile():
 
 
 def public_profile():
-    return {k: v for k, v in load_profile().items() if k != "protected_password"}
+    return {k: v for k, v in load_profile().items() if k not in {"protected_password", "keychain_id"}}
+
+
+def _keychain_address(identifier):
+    if not isinstance(identifier, str) or not re.fullmatch(r"[a-f0-9]{32}", identifier):
+        raise ValueError("钥匙串引用无效，请重新填写数据库密码。")
+    account = identifier.encode("ascii")
+    return (None, len(_KEYCHAIN_SERVICE), _KEYCHAIN_SERVICE, len(account), account)
+
+
+def _mac_password(identifier, *, password=None, remove=False):
+    """Use the login keychain without passing credentials through a command line."""
+    from ctypes import CDLL, POINTER, byref, c_char_p, c_int32, c_uint32, c_void_p, string_at
+
+    address = _keychain_address(identifier)
+    try:
+        security = CDLL("/System/Library/Frameworks/Security.framework/Security")
+        address_types = [c_void_p, c_uint32, c_char_p, c_uint32, c_char_p]
+        if password is not None:
+            add = security.SecKeychainAddGenericPassword
+            add.argtypes = address_types + [c_uint32, c_char_p, POINTER(c_void_p)]
+            add.restype = c_int32
+            secret = password.encode("utf-8")
+            status = add(*address, len(secret), secret, None)
+            if status:
+                raise ValueError(f"无法将数据库密码保存到 macOS 钥匙串（{status}）。请检查钥匙串是否已解锁。")
+            return
+
+        find = security.SecKeychainFindGenericPassword
+        find.argtypes = address_types + [POINTER(c_uint32), POINTER(c_void_p), POINTER(c_void_p)]
+        find.restype = c_int32
+        if remove:
+            item = c_void_p()
+            if find(*address, None, None, byref(item)) == 0:
+                release = CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation").CFRelease
+                release.argtypes = [c_void_p]
+                release.restype = None
+                try:
+                    delete = security.SecKeychainItemDelete
+                    delete.argtypes = [c_void_p]
+                    delete.restype = c_int32
+                    delete(item)
+                finally:
+                    release(item)
+            return
+
+        free = security.SecKeychainItemFreeContent
+        free.argtypes = [c_void_p, c_void_p]
+        free.restype = c_int32
+        length, secret = c_uint32(), c_void_p()
+        status = find(*address, byref(length), byref(secret), None)
+        if status:
+            raise ValueError(f"无法从 macOS 钥匙串取得数据库密码（{status}）。请重新填写连接密码。")
+        try:
+            return string_at(secret, length.value).decode("utf-8")
+        finally:
+            free(None, secret)
+    except (OSError, AttributeError, UnicodeError):
+        raise ValueError("macOS 钥匙串暂不可用，请检查登录钥匙串后重试。") from None
+
+
+def _remove_mac_password(identifier):
+    try:
+        _mac_password(identifier, remove=True)
+    except ValueError:
+        pass
 
 
 def view_name(value):
@@ -55,7 +122,10 @@ def make_profile(values, password, old):
         raise ValueError("连接信息含无效字符。")
     profile["windows_auth"] = bool(values.get("windows_auth", True))
     profile["trust_certificate"] = bool(values.get("trust_certificate", False))
+    profile["id"] = uuid.uuid4().hex
     if profile["windows_auth"]:
+        if sys.platform != "win32":
+            raise ValueError("请在此电脑选择「SQL Server 账号」并填写用户名和密码。")
         profile["user"] = ""
     for key in VIEWS:
         if profile[key]:
@@ -63,32 +133,57 @@ def make_profile(values, password, old):
     if not profile["windows_auth"]:
         if not profile["user"]:
             raise ValueError("请填写 SQL Server 用户名。")
-        if password:
-            if os.name != "nt":
-                raise ValueError("请在内网 Windows 电脑保存数据库密码。")
-            import win32crypt
-            protected = win32crypt.CryptProtectData(password.encode("utf-8"), None, None, None, None, 1)
-            profile["protected_password"] = base64.b64encode(protected).decode("ascii")
-        elif (all(profile[k] == old.get(k) for k in ("server", "database", "user"))
-              and old.get("protected_password")):
-            profile["protected_password"] = old["protected_password"]
+        if sys.platform == "win32":
+            password_field = "protected_password"
+        elif sys.platform == "darwin":
+            password_field = "keychain_id"
         else:
-            raise ValueError("请填写此连接的数据库密码。")
-    profile["id"] = uuid.uuid4().hex
+            raise ValueError("此连接需要 Windows 用户凭据或 macOS 钥匙串以保护数据库密码。")
+        if not password:
+            if not all(profile[k] == old.get(k) for k in ("server", "database", "user")) or not old.get(password_field):
+                raise ValueError("请填写此连接的数据库密码。")
+            profile[password_field] = old[password_field]
     return profile
 
 
-def save_profile(profile):
+def save_profile(profile, *, password="", previous=None):
+    profile = dict(profile)
+    if password and not profile["windows_auth"]:
+        if sys.platform == "darwin":
+            profile["keychain_id"] = profile["id"]
+        elif sys.platform == "win32":
+            try:
+                import win32crypt
+                protected = win32crypt.CryptProtectData(password.encode("utf-8"), None, None, None, None, 1)
+            except Exception:
+                raise ValueError("Windows 无法保护数据库密码，请在当前 Windows 账号重新保存。") from None
+            profile["protected_password"] = base64.b64encode(protected).decode("ascii")
     target = profile_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".attendance-")
+    keychain_id = profile.get("keychain_id") if sys.platform == "darwin" else None
+    temp_path = None
+    stored_password = False
     try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_path = tempfile.mkstemp(dir=str(target.parent), prefix=".attendance-")
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(profile, stream, ensure_ascii=False)
-        os.replace(tmp, target)
+        if keychain_id and password:
+            _mac_password(keychain_id, password=password)
+            stored_password = True
+        os.replace(temp_path, target)
+    except OSError:
+        if stored_password:
+            _remove_mac_password(keychain_id)
+        raise ValueError("无法写入本机连接配置，请检查配置目录的写入权限。") from None
     finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+        if temp_path:
+            try:
+                Path(temp_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+    older_keychain_id = (previous or {}).get("keychain_id")
+    if sys.platform == "darwin" and older_keychain_id and older_keychain_id != keychain_id:
+        _remove_mac_password(older_keychain_id)
 
 
 def _odbc_value(value):
@@ -104,10 +199,19 @@ def _error(exc, stage):
               "IM002": "未找到相应位数的 ODBC 驱动。"}
     native_errors = {"102":"查询语法不兼容。","156":"查询关键词不兼容。","207":"来源字段不匹配。",
                      "208":"来源对象不可见。","229":"当前账号缺少查询授权。","446":"字段排序规则冲突。",
-                     "468":"关联字段的排序规则不一致。","8115":"数值超出字段范围。"}
-    native = next((n for n in re.findall(r"\((\d+)\)",str(exc.args[1:])) if n in native_errors), "")
+                     "468":"关联字段的排序规则不一致。","4060":"数据库不存在或账号无权连接此数据库。",
+                     "8115":"数值超出字段范围。","18456":"登录失败，请核对认证方式、用户名和密码。"}
+    details = str(exc.args[1:])
+    native = next((n for n in re.findall(r"\((\d+)\)", details) if n in native_errors), "")
     code = (state or "ODBC") + ("/"+native if native else "")
-    return ValueError(f"{stage}失败（{code}）。{native_errors.get(native) or reason.get(state, '请核对内网连接、字段和报表账号权限。')}")
+    message = native_errors.get(native) or reason.get(state, "请核对内网连接、字段和报表账号权限。")
+    if stage == "连接":
+        details = details.lower()
+        if any(marker in details for marker in ("certificate verify failed", "certificate chain", "self-signed certificate", "certificate validation")):
+            message = "服务器证书校验失败，请核对内网 SQL Server 证书。"
+        elif "can't open lib" in details or "image not found" in details:
+            message = "本机无法加载 SQL Server ODBC 驱动，请检查驱动安装和架构。"
+    return ValueError(f"{stage}失败（{code}）。{message}")
 
 
 class ReportSession:
@@ -165,12 +269,22 @@ class SourceUnavailable(ValueError):
 
 
 @contextmanager
-def session(profile, cancelled=None):
+def session(profile, cancelled=None, *, password=None, query_timeout=90):
+    if profile["windows_auth"] and sys.platform != "win32":
+        raise ValueError("此连接使用 Windows 当前账号，请在连接设置中改用 SQL Server 账号。")
     try:
         import pyodbc
+    except ModuleNotFoundError:
+        raise ValueError("当前 Python 环境缺少 pyodbc。请在启动工具的同一环境安装项目依赖。") from None
     except ImportError:
-        raise ValueError("此版本缺少 pyodbc。请使用包含直连功能的工具或安装本项目 Windows 依赖。") from None
-    driver = next((d for d in DRIVERS if d in pyodbc.drivers()), None)
+        if sys.platform == "darwin":
+            raise ValueError("本机无法加载 unixODBC。请安装与 Python 架构一致的 Mac 版 Microsoft ODBC Driver 18。") from None
+        raise ValueError("本机无法加载 ODBC 运行库。请安装与当前 Python 架构一致的 SQL Server ODBC 驱动。") from None
+    try:
+        drivers = pyodbc.drivers()
+    except pyodbc.Error as exc:
+        raise _error(exc, "检查 ODBC 驱动") from None
+    driver = next((d for d in DRIVERS if d in drivers), None)
     if not driver:
         raise ValueError("请在内网电脑安装与工具位数一致的 Microsoft ODBC Driver 17 或 18 for SQL Server。")
     parts = ["DRIVER=" + _odbc_value(driver), "SERVER=" + _odbc_value(profile["server"]),
@@ -179,18 +293,25 @@ def session(profile, cancelled=None):
     if profile["windows_auth"]:
         parts.append("Trusted_Connection=yes")
     else:
-        import win32crypt
-        try:
-            password = win32crypt.CryptUnprotectData(base64.b64decode(profile["protected_password"]), None, None, None, 1)[1].decode("utf-8")
-        except Exception:
-            raise ValueError("请在当前 Windows 账号下重新保存连接密码。") from None
+        if password is None and sys.platform == "darwin":
+            password = _mac_password(profile.get("keychain_id"))
+        elif password is None:
+            try:
+                import win32crypt
+                protected = base64.b64decode(profile["protected_password"], validate=True)
+                password = win32crypt.CryptUnprotectData(protected, None, None, None, 1)[1].decode("utf-8")
+            except Exception:
+                raise ValueError("请在当前 Windows 账号下重新保存连接密码。") from None
         parts.extend(("UID=" + _odbc_value(profile["user"]), "PWD=" + _odbc_value(password)))
     try:
         connection = pyodbc.connect(";".join(parts), timeout=8, readonly=True, autocommit=False)
-        connection.timeout = 90
     except pyodbc.Error as exc:
         raise _error(exc, "连接") from None
     try:
+        try:
+            connection.timeout = query_timeout
+        except pyodbc.Error as exc:
+            raise _error(exc, "设置查询超时") from None
         yield ReportSession(connection, pyodbc, cancelled)
     finally:
         connection.close()
