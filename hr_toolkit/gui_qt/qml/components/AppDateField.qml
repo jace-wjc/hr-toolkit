@@ -5,10 +5,12 @@ import QtQuick.Layouts 1.15
 AppTextField {
     id: control
     property bool choosingDate: false
+    property bool monthOnly: false
+    property bool updateTextOnPick: true
     signal datePicked(string value)
     rightPadding: 35
     inputMethodHints: Qt.ImhDate
-    Accessible.description: Ui.text("可输入日期，或按 Alt+下方向键打开日历")
+    Accessible.description: Ui.text(monthOnly ? "可输入年月，或按 Alt+下方向键选择月份" : "可输入日期，或按 Alt+下方向键打开日历")
 
     // Calendar positioning only; the controller retains all input validation.
     // Construct local dates explicitly so UTC parsing never shifts a day.
@@ -20,6 +22,11 @@ AppTextField {
     }
     function parseDate(value) {
         var text = String(value || "").trim()
+        if (monthOnly) {
+            if (/^\d{6}$/.test(text)) text = text.slice(0, 4) + "-" + text.slice(4)
+            var yearMonth = /^(\d{4})[-/.年]\s*(0?[1-9]|1[0-2])月?$/.exec(text)
+            return yearMonth && Number(yearMonth[1]) >= 1 ? makeDate(Number(yearMonth[1]), Number(yearMonth[2]) - 1, 1) : null
+        }
         if (/^\d{8}$/.test(text)) text = text.slice(0, 4) + "-" + text.slice(4, 6) + "-" + text.slice(6, 8)
         var parts = /^(\d{4})[-/.年]\s*(\d{1,2})[-/.月]\s*(\d{1,2})日?$/.exec(text)
         if (!parts) return null
@@ -33,12 +40,12 @@ AppTextField {
             && left.getMonth() === right.getMonth() && left.getDate() === right.getDate()
     }
     function dateText(value) {
-        return ("0000" + value.getFullYear()).slice(-4) + "-"
-            + ("0" + (value.getMonth() + 1)).slice(-2) + "-" + ("0" + value.getDate()).slice(-2)
+        var month = ("0000" + value.getFullYear()).slice(-4) + "-" + ("0" + (value.getMonth() + 1)).slice(-2)
+        return monthOnly ? month : month + "-" + ("0" + value.getDate()).slice(-2)
     }
     function pickDate(value) {
         var text = value ? dateText(value) : ""
-        control.text = text
+        if (updateTextOnPick) control.text = text
         calendarPopup.close()
         // Emit last: updating the form can recreate this input component.
         datePicked(text)
@@ -71,7 +78,7 @@ AppTextField {
         anchors.verticalCenter: parent.verticalCenter
         width: 28; height: 28; variant: "link"
         focusPolicy: Qt.NoFocus
-        Accessible.name: Ui.text("选择日期")
+        Accessible.name: Ui.text(control.monthOnly ? "选择月份" : "选择日期")
         onClicked: control.openCalendar()
         contentItem: Item {
             Rectangle {
@@ -83,7 +90,7 @@ AppTextField {
                 Rectangle { x: 10; y: -2; width: 1; height: 4; color: parent.border.color }
             }
         }
-        AppToolTip { visible: calendarButton.hovered; text: Ui.text("选择日期") }
+        AppToolTip { visible: calendarButton.hovered; text: calendarButton.Accessible.name }
     }
 
     Popup {
@@ -99,6 +106,7 @@ AppTextField {
         property int viewMonth: new Date().getMonth()
         property var selectedDate: null
         property var today: new Date()
+        readonly property var monthNames: ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"]
         readonly property int firstDayOffset: (control.makeDate(viewYear, viewMonth, 1).getDay() + 6) % 7
         onClosed: control.choosingDate = false
 
@@ -115,13 +123,14 @@ AppTextField {
                 Layout.fillWidth: true; spacing: 5
                 AppButton {
                     implicitWidth: 28; implicitHeight: 30; variant: "link"
-                    enabled: calendarPopup.viewYear > 1 || calendarPopup.viewMonth > 0
-                    Accessible.name: Ui.text("上个月")
+                    enabled: calendarPopup.viewYear > 1 || (!control.monthOnly && calendarPopup.viewMonth > 0)
+                    Accessible.name: Ui.text(control.monthOnly ? "上一年" : "上个月")
                     contentItem: ThemedImage { source: "arrow-right.png"; mirror: true; fillMode: Image.PreserveAspectFit }
-                    onClicked: calendarPopup.moveMonth(-1)
+                    onClicked: calendarPopup.moveMonth(control.monthOnly ? -12 : -1)
                 }
                 SpinBox {
                     Layout.preferredWidth: 116; Layout.minimumWidth: 0
+                    Layout.fillWidth: control.monthOnly
                     font.pixelSize: 13
                     from: 1; to: 9999; editable: true
                     // 年份不分组；校验器与 String/Number 必须使用相同的数字格式。
@@ -135,24 +144,37 @@ AppTextField {
                     palette.button: Ui.color("input"); palette.buttonText: Ui.color("text")
                 }
                 AppComboBox {
+                    visible: !control.monthOnly
                     Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 90
-                    model: ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"]
+                    model: calendarPopup.monthNames
                     currentIndex: calendarPopup.viewMonth
-                    onActivated: calendarPopup.viewMonth = index
+                    onActivated: function(index) { calendarPopup.viewMonth = index }
                     Accessible.name: Ui.text("月份")
                 }
                 AppButton {
                     implicitWidth: 28; implicitHeight: 30; variant: "link"
-                    enabled: calendarPopup.viewYear < 9999 || calendarPopup.viewMonth < 11
-                    Accessible.name: Ui.text("下个月")
+                    enabled: calendarPopup.viewYear < 9999 || (!control.monthOnly && calendarPopup.viewMonth < 11)
+                    Accessible.name: Ui.text(control.monthOnly ? "下一年" : "下个月")
                     contentItem: ThemedImage { source: "arrow-right.png"; fillMode: Image.PreserveAspectFit }
-                    onClicked: calendarPopup.moveMonth(1)
+                    onClicked: calendarPopup.moveMonth(control.monthOnly ? 12 : 1)
                 }
             }
             GridLayout {
-                Layout.fillWidth: true; columns: 7; columnSpacing: 2; rowSpacing: 2
+                Layout.fillWidth: true; columns: control.monthOnly ? 4 : 7; columnSpacing: 2; rowSpacing: 2
                 Repeater {
-                    model: ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+                    model: control.monthOnly ? calendarPopup.monthNames : []
+                    delegate: AppButton {
+                        readonly property bool selected: !!calendarPopup.selectedDate
+                            && calendarPopup.selectedDate.getFullYear() === calendarPopup.viewYear
+                            && calendarPopup.selectedDate.getMonth() === index
+                        Layout.fillWidth: true; Layout.minimumWidth: 0
+                        implicitHeight: 32
+                        text: modelData; variant: selected ? "primary" : "link"
+                        onClicked: control.pickDate(control.makeDate(calendarPopup.viewYear, index, 1))
+                    }
+                }
+                Repeater {
+                    model: control.monthOnly ? [] : ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
                     delegate: Text {
                         Layout.fillWidth: true; Layout.preferredHeight: 24
                         text: Ui.text(modelData); color: Ui.color("muted"); font.pixelSize: 11
@@ -160,7 +182,7 @@ AppTextField {
                     }
                 }
                 Repeater {
-                    model: 42
+                    model: control.monthOnly ? 0 : 42
                     delegate: AppButton {
                         id: dayButton
                         readonly property var day: control.makeDate(calendarPopup.viewYear, calendarPopup.viewMonth, index - calendarPopup.firstDayOffset + 1)
@@ -187,9 +209,9 @@ AppTextField {
             Rectangle { Layout.fillWidth: true; height: 1; color: Ui.color("divider") }
             RowLayout {
                 Layout.fillWidth: true
-                AppButton { text: "今天"; implicitHeight: 28; onClicked: control.pickDate(new Date()) }
+                AppButton { text: control.monthOnly ? "本月" : "今天"; implicitHeight: 28; onClicked: control.pickDate(new Date()) }
                 Item { Layout.fillWidth: true }
-                AppButton { text: "清空"; implicitHeight: 28; onClicked: control.pickDate(null) }
+                AppButton { visible: !control.monthOnly; text: "清空"; implicitHeight: 28; onClicked: control.pickDate(null) }
             }
         }
     }

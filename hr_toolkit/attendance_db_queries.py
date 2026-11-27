@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from xml.etree import ElementTree
 
-from hr_toolkit.attendance_db import SCOPE, scoped, view_name
+from hr_toolkit.attendance_db import SCOPE, SourceUnavailable, scoped, view_name
 
 
 LEAVE = {"MarryLeave": "婚假", "BirthLeave": "产假", "AccompanyLeave": "陪护假",
@@ -51,6 +52,110 @@ def _people_params(opt):
     return [opt["month"]] if opt.get("staff") else []
 
 
+def attendance_grains(opt):
+    if opt["grain"] != "auto":
+        return [opt["grain"]]
+    if opt["wage"] != "all":
+        return ["month"]
+    return ["day"] if opt["custom_day_range"] else ["day", "month"]
+
+
+def attendance_source(profile, grain):
+    if grain == "day":
+        return profile.get("day_results") or "dbo.KQ_DayRecord"
+    return profile.get("month_results") or "dbo.KQ_MonthRecord"
+
+
+def _attendance_filter(opt, grain):
+    if grain == "day":
+        where = "r.KQWayDate>=? AND r.KQWayDate<?"
+        params = [opt["start"], opt["end"] + timedelta(days=1)]
+    else:
+        where = "r.thisYear=? AND r.thisMonth=?"
+        params = [opt["first"].year, opt["first"].month]
+    if opt["confirm"] != "all":
+        where += " AND r.IsConfirm=?"
+        params.append(int(opt["confirm"]))
+    if grain == "month" and opt["wage"] != "all":
+        where += " AND r.IsWagequote=?"
+        params.append(int(opt["wage"]))
+    return where + _people(opt, "r", "UserId"), params + _people_params(opt)
+
+
+def _attendance_members(db, profile, scope, opt, grain):
+    where, params = _attendance_filter(opt, grain)
+    return db.rows(f""";WITH orgs AS (
+        SELECT n.item.value('(@c)[1]', 'nvarchar(255)') COLLATE DATABASE_DEFAULT AS company,
+               n.item.value('(@d)[1]', 'nvarchar(255)') COLLATE DATABASE_DEFAULT AS dept
+        FROM (SELECT CAST(CAST(? AS nvarchar(max)) AS xml) AS tree) q
+        CROSS APPLY q.tree.nodes('/scope/org') n(item)
+    ), members AS (
+        SELECT DISTINCT s.company, s.dept,
+               CASE WHEN NULLIF(LTRIM(RTRIM(r.UserName)), N'') IS NOT NULL
+                    THEN NULLIF(LTRIM(RTRIM(r.UserId)), N'') COLLATE DATABASE_DEFAULT END AS account
+        FROM {view_name(attendance_source(profile, grain))} r JOIN orgs s
+             ON s.company=r.CompanyId COLLATE DATABASE_DEFAULT AND s.dept=r.DepartId COLLATE DATABASE_DEFAULT
+        WHERE {where}
+    )
+    SELECT company, dept, CASE WHEN account IS NOT NULL
+        THEN DENSE_RANK() OVER (PARTITION BY company ORDER BY account) END AS person
+    FROM members""", [scope] + params)
+
+
+def _attendance_groups(members, parents):
+    companies, departments, subtrees = {}, {}, {}
+    for row in members:
+        key = (row["company"], row["dept"])
+        departments.setdefault(key, set()).add(row["person"])
+    for key, people in departments.items():
+        company = key[0]
+        companies.setdefault(company, set()).update(people)
+        visited = set()
+        while key in parents and key not in visited:
+            visited.add(key)
+            subtrees.setdefault(key, set()).update(people)
+            key = (company, parents[key])
+    return {"company": companies, "department": departments, "subtree": subtrees}
+
+
+def _population(groups, level, key):
+    unavailable = False
+    for group in groups:
+        if group is None:
+            unavailable = True
+            continue
+        people = group[level].get(key)
+        if people:
+            # Keep a missing identifier as a presence marker for auto source selection.
+            return len(people) - int(None in people)
+    return None if unavailable else 0
+
+
+def attendance_coverage(db, profile, organisations, opt):
+    if not organisations:
+        return []
+    parents = {(r["company"], r["dept"]): r["parent"] for r in organisations}
+    xml = ElementTree.Element("scope")
+    for company, dept in parents:
+        ElementTree.SubElement(xml, "org", c=company, d=dept)
+    scope = ElementTree.tostring(xml, encoding="unicode")
+    groups = []
+    for grain in attendance_grains(opt):
+        try:
+            members = _attendance_members(db, profile, scope, opt, grain)
+        except SourceUnavailable:
+            groups.append(None)
+        else:
+            groups.append(_attendance_groups(members, parents))
+    result = []
+    for row in organisations:
+        key = row["company"], row["dept"]
+        result.append(dict(row, company_count=_population(groups, "company", row["company"]),
+                           department_count=_population(groups, "department", key),
+                           subtree_count=_population(groups, "subtree", key)))
+    return result
+
+
 def staff(db, scope, opt):
     return db.rows(f""";WITH {SCOPE} SELECT s.CompanyId,s.DepartId,s.AccountId,s.SortOrder
         FROM {view_name(opt["staff"])} s WHERE s.YearMonth=? AND {scoped("s")}
@@ -88,22 +193,14 @@ def attendance(db, profile, scope, opt):
     hours_cols = ("r.ShouldHour, r.ActualHour, r.ClassDay, r.IsAbnormal, r.PlanWorkTime, r.CardRecord, r.MissingCardRecord"
                   if daily else "r.ShouldHours AS ShouldHour, r.ActualHours AS ActualHour, r.wantDays, r.AttendDays, "
                   "r.IsWagequote, N'' AS PlanWorkTime, N'' AS CardRecord, N'' AS MissingCardRecord")
-    where = "r.KQWayDate>=? AND r.KQWayDate<?" if daily else "r.thisYear=? AND r.thisMonth=?"
-    params += [opt["company"]]
-    params += ([opt["start"], opt["end"] + timedelta(days=1)] if daily else [opt["first"].year, opt["first"].month])
-    if opt["confirm"] != "all":
-        where += " AND r.IsConfirm=?"
-        params.append(int(opt["confirm"]))
-    if not daily and opt["wage"] != "all":
-        where += " AND r.IsWagequote=?"
-        params.append(int(opt["wage"]))
+    where, filters = _attendance_filter(opt, opt["grain"])
+    params += [opt["company"]] + filters
     ctes.append(f"""raw AS (SELECT r.KeyId, r.UserId, r.PersonNo, r.CompanyId, r.DepartId,
                  r.UserName,r.CompanyName,r.DepartName,{day} AS work_day,r.IsConfirm,{raw_cols},{hours_cols},
                  r.{'WildHour' if daily else 'WildDay'} AS raw_absence, r.BeLateNum, r.LeaveEarlyNum,
                  r.BeLateMinute,r.LeaveEarlyMinute,r.NoCardNum,r.WorkOut,r.TripOut,{rate}
                  FROM {table} r CROSS JOIN settings cfg {join}
-                 WHERE {scoped("r")} AND {where}{_people(opt,"r","UserId")})""")
-    params += _people_params(opt)
+                 WHERE {scoped("r")} AND {where})""")
     leave_suffix = "Days" if daily and native else ""
     leave_unit = "days" if native else "legacy"
     personal = _units("COALESCE(MatterLeave"+leave_suffix+",0)", "7.0", leave_unit)[0]
@@ -120,10 +217,9 @@ def attendance(db, profile, scope, opt):
     ctes.append(f"items AS (SELECT calculated.*, {paid_total} AS paid_leave_days FROM calculated)")
     person = "PARTITION BY CompanyId,DepartId,UserId"
     totals = ", ".join(f"SUM({n}) OVER ({person}) AS total_{n}" for n in TOTALS)
-    month = person + ",YEAR(work_day),MONTH(work_day)"
     sql = f""";WITH {', '.join(ctes)}
-              SELECT items.*, {totals}, SUM(overtime_days) OVER ({month}) AS month_days,
-                     SUM(overtime_hours) OVER ({month}) AS month_hours,
+              SELECT items.*, {totals}, SUM(overtime_days) OVER ({person}) AS month_days,
+                     SUM(overtime_hours) OVER ({person}) AS month_hours,
                      COUNT_BIG(*) OVER (PARTITION BY CompanyId,UserId,work_day) AS key_count
               FROM items ORDER BY CompanyId,DepartId,UserId,work_day,KeyId"""
     return db.rows(sql, params)

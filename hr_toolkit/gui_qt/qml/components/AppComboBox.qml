@@ -6,10 +6,14 @@ ComboBox {
 
     // Source filenames, worksheet names and cell values must remain verbatim.
     property bool translateOptions: true
+    property string trailingTextRole: ""
     // Optional UI explanations keyed by the original option label, never its value.
     property var optionDescriptions: ({})
     function descriptionFor(label) {
         return Ui.text(optionDescriptions[String(label)] || "")
+    }
+    function trailingTextFor(item) {
+        return trailingTextRole && item ? String(item[trailingTextRole] || "") : ""
     }
 
     implicitHeight: 36
@@ -22,16 +26,29 @@ ComboBox {
     HoverHandler { enabled: !control.editable; cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor }
     font.pixelSize: 13
 
-    contentItem: Text {
-        id: selectedLabel
-        leftPadding: 0
-        rightPadding: 0
-        text: control.translateOptions ? Ui.text(control.displayText) : control.displayText
-        textFormat: control.translateOptions ? Text.AutoText : Text.PlainText
-        color: control.enabled ? Ui.color("text") : Ui.color("disabledText")
-        font: control.font
-        verticalAlignment: Text.AlignVCenter
-        elide: Text.ElideRight
+    contentItem: Item {
+        Text {
+            id: selectedLabel
+            anchors.fill: parent
+            rightPadding: selectedStatus.visible ? selectedStatus.implicitWidth + 12 : 0
+            text: control.translateOptions ? Ui.text(control.displayText) : control.displayText
+            textFormat: control.translateOptions ? Text.AutoText : Text.PlainText
+            color: control.enabled ? Ui.color("text") : Ui.color("disabledText")
+            font: control.font
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        Text {
+            id: selectedStatus
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: !!text
+            text: control.trailingTextRole && control.currentIndex >= 0 && control.model
+                  ? control.trailingTextFor(control.model[control.currentIndex]) : ""
+            textFormat: Text.PlainText
+            color: Ui.color(control.enabled ? "muted" : "disabledText")
+            font: control.font
+        }
     }
 
     AppToolTip {
@@ -78,14 +95,28 @@ ComboBox {
         height: 34
         hoverEnabled: true
         highlighted: control.highlightedIndex === index
-        contentItem: Text {
-            id: optionLabel
-            text: control.translateOptions ? Ui.text(control.textRole ? modelData[control.textRole] : modelData) : (control.textRole ? modelData[control.textRole] : modelData)
-            textFormat: control.translateOptions ? Text.AutoText : Text.PlainText
-            color: Ui.color("text")
-            font.pixelSize: 13
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
+        contentItem: Item {
+            Text {
+                id: optionLabel
+                anchors.fill: parent
+                rightPadding: optionStatus.visible ? optionStatus.implicitWidth + 12 : 0
+                text: control.translateOptions ? Ui.text(optionDelegate.originalLabel) : optionDelegate.originalLabel
+                textFormat: control.translateOptions ? Text.AutoText : Text.PlainText
+                color: Ui.color("text")
+                font.pixelSize: 13
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+            Text {
+                id: optionStatus
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !!text
+                text: control.trailingTextFor(modelData)
+                textFormat: Text.PlainText
+                color: Ui.color("muted")
+                font.pixelSize: 13
+            }
         }
         AppToolTip {
             visible: control.popup.visible && optionDelegate.hovered && !optionDelegate.down

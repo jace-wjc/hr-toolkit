@@ -10,6 +10,7 @@ import tempfile
 import threading
 import uuid
 from contextlib import contextmanager
+from datetime import timedelta
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -420,7 +421,7 @@ def environment(db):
                    "FROM sys.databases WHERE database_id=DB_ID()")[0]
 
 
-def organisations(db, first, following, profile):
+def organisations(db, first, following, profile, *, day_range=None):
     directory = view_name(profile.get("directory") or "dbo.Hxr_tDepart")
     try:
         master = db.rows(f"""
@@ -439,9 +440,10 @@ def organisations(db, first, following, profile):
     if master or profile.get("directory"):
         return master
     # A reporting account may have attendance access without the organisation directory.
+    day_start, day_stop = (day_range[0], day_range[1] + timedelta(days=1)) if day_range else (first, following)
     observed = {}
     for table, period, args in (
-        (view_name(profile.get("day_results") or "dbo.KQ_DayRecord"), "KQWayDate>=? AND KQWayDate<?", (first, following)),
+        (view_name(profile.get("day_results") or "dbo.KQ_DayRecord"), "KQWayDate>=? AND KQWayDate<?", (day_start, day_stop)),
         (view_name(profile.get("month_results") or "dbo.KQ_MonthRecord"), "thisYear=? AND thisMonth=?", (first.year, first.month)),
     ):
         try:

@@ -22,18 +22,45 @@ def _period(value):
     return date.fromisoformat(value + "-01")
 
 
-def options(values):
-    o = dict(values)
-    first = _period(o.get("month"))
+def attendance_month(value):
+    first = _period(value)
     try:
         following = (first.replace(day=28) + timedelta(days=4)).replace(day=1)
     except OverflowError:
         raise ValueError("统计月份超出可用日期范围。") from None
+    return first, following
+
+
+def attendance_options(values):
+    o = dict(values)
+    first, following = attendance_month(o.get("month"))
     last = following - timedelta(days=1)
-    o.update(first=first, next=following, month_due=following+timedelta(days=1))
-    for key, allowed, default in (("grain", ("auto","day","month"), "auto"), ("units", ("legacy","native"), "legacy"),
-                                 ("rest_unit", ("days","hours"), "days"), ("confirm", ("all","0","1"), "all"),
-                                 ("wage", ("all","0","1"), "all"), ("remark_unit", ("day","hour"), "day"),
+    o.update(first=first, next=following, start=first, end=last)
+    for key, allowed, default in (("grain", ("auto", "day", "month"), "auto"),
+                                 ("confirm", ("all", "0", "1"), "all"), ("wage", ("all", "0", "1"), "all")):
+        o[key] = o.get(key) or default
+        if o[key] not in allowed:
+            raise ValueError("直连统计条件无效，请重新选择。")
+    if o["grain"] != "month":
+        o["start"] = excel.parse_report_date(o["day_start"]) if o.get("day_start") else first
+        o["end"] = excel.parse_report_date(o["day_end"]) if o.get("day_end") else last
+        if o["start"] > o["end"]:
+            raise ValueError("考勤开始日期不能晚于结束日期。")
+        if o["end"] == date.max:
+            raise ValueError("考勤结束日期超出可用范围。")
+    o["custom_day_range"] = (o["start"], o["end"]) != (first, last)
+    if o["grain"] == "auto" and o["wage"] != "all" and o["custom_day_range"]:
+        raise ValueError("薪资引用只适用于月报，自定义日报日期时请将薪资引用选为全部。")
+    return o
+
+
+def options(values):
+    o = attendance_options(values)
+    first, following = o["first"], o["next"]
+    last = following - timedelta(days=1)
+    o["month_due"] = following + timedelta(days=1)
+    for key, allowed, default in (("units", ("legacy","native"), "legacy"),
+                                 ("rest_unit", ("days","hours"), "days"), ("remark_unit", ("day","hour"), "day"),
                                  ("opening_mode", ("auto","zero"), "auto")):
         o[key] = o.get(key) or default
         if o[key] not in allowed:
@@ -41,13 +68,6 @@ def options(values):
     if not o.get("company") or not (o.get("dept") or o.get("all_departments")):
         raise ValueError("请先刷新并选定单位和部门。")
     o["valid_months"], o["hours"] = excel.AttendanceOvertimeRules._validated(o.get("valid_months",3),o.get("hours",7))
-    o["start"], o["end"] = first, last
-    if o["grain"] != "month":
-        o["start"], o["end"] = excel.resolve_week_range(o.get("day_start") or None,o.get("day_end") or None) or (first,last)
-        if (o["end"].year-o["start"].year)*12 + o["end"].month-o["start"].month >= 12:
-            raise ValueError("现有考勤表按月份分列。包含两年同一月份时，请分期生成。")
-        if o["grain"]=="auto" and o["wage"]!="all" and (o.get("day_start") or o.get("day_end")):
-            raise ValueError("薪资引用只适用于月报，自定义日报日期时请将薪资引用选为全部。")
     o["week_range"] = excel.resolve_week_range(o.get("week_start") or None,o.get("week_end") or None) or (first,last)
     o["month_range"] = excel.resolve_month_range(o.get("month_start") or None,o.get("month_end") or None) or (first,o["month_due"])
     if o["month_range"][0].replace(day=1) != first:
@@ -105,8 +125,8 @@ def _attendance_tables(rows, o, notes, cancelled):
                 missing_punch_count=int(r["total_missing_punch_count"] or 0))
         summary = summaries[key]
         day = r["work_day"]
-        summary.month_overtime_days[day.month] = float(r["month_days"])
-        summary.month_overtime_hours[day.month] = float(r["month_hours"])
+        summary.month_overtime_days[o["first"].month] = float(r["month_days"])
+        summary.month_overtime_hours[o["first"].month] = float(r["month_hours"])
         row = excel.AttendanceSourceRow(**ident, day=day, source_file=source, source_row=_text(r["KeyId"]),
             **{n:float(r[n] or 0) for n in queries.TOTALS if n!="missing_punch_count"},
             paid_leave_details={label:float(r["paid_"+n]) for n,label in queries.LEAVE.items() if r["paid_"+n]},
@@ -273,17 +293,11 @@ def _compare_history(events, history):
 def _scoped_attendance(db,profile,scope,o,notes):
     requested = o["grain"]
     o["requested_grain"] = requested
-    grains = [requested]
-    if requested=="auto":
-        if o["wage"]!="all":
-            grains = ["month"]
-        else:
-            grains = ["day"] if o.get("day_start") or o.get("day_end") else ["day","month"]
+    grains = queries.attendance_grains(o)
     last_error = None
     for grain in grains:
         o["grain"] = grain
-        o["attendance_source"] = ((profile.get("day_results") or "dbo.KQ_DayRecord") if grain=="day"
-                                  else (profile.get("month_results") or "dbo.KQ_MonthRecord"))
+        o["attendance_source"] = queries.attendance_source(profile, grain)
         try:
             rows = queries.attendance(db,profile,scope,o)
         except connection.SourceUnavailable as exc:
@@ -350,7 +364,8 @@ def generate_database_reports(output_dir, *, selection, baseline_file=None, canc
         else:
             notes.append("当前环境按已提交数据核验。运行期间若有补算或修改，请按同一批次复验。")
         o["as_of"] = min(o.get("as_of") or env["observed"], env["observed"])
-        scope = connection.department_scope(connection.organisations(db,o["first"],o["next"],profile),
+        day_range = o["start"], o["end"]
+        scope = connection.department_scope(connection.organisations(db,o["first"],o["next"],profile,day_range=day_range),
                                             o["company"],o.get("dept",""),o.get("children",False),o.get("all_departments",False))
         staff_order = {}
         if o["staff"]:
@@ -382,8 +397,6 @@ def generate_database_reports(output_dir, *, selection, baseline_file=None, canc
                 attendance_status = "本批已选定无期初结转"
         elif profile.get("opening") and attendance_status!="考勤来源待核":
             try:
-                if o["start"].replace(day=1)!=o["first"] or o["end"].replace(day=1)!=o["first"]:
-                    raise connection.SourceUnavailable("分月期初仅能与同一个发生月的考勤合并，跨月日报已单列发生额。")
                 opening = queries.opening(db,profile,scope,o)
                 evidence["分月期初"] = opening
                 if not opening:

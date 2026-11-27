@@ -9,8 +9,9 @@ from datetime import date, timedelta
 from time import monotonic
 
 from hr_toolkit import attendance_db as database
+from hr_toolkit import attendance_db_queries as queries
 from hr_toolkit import runlog
-from .compat import QFileDialog, QObject, Property, QSettings, Signal, Slot
+from .compat import QFileDialog, QObject, Property, QSettings, QTimer, Signal, Slot
 
 
 _FILTER_DEFAULTS = {
@@ -19,6 +20,7 @@ _FILTER_DEFAULTS = {
     "valid_months": 3, "remark_unit": "day", "out": False, "trip": False, "confirm": "all", "wage": "all",
 }
 _DATE_OVERRIDES = ("day_start", "day_end", "week_start", "week_end", "month_start", "month_end", "as_of")
+_COVERAGE_FILTERS = {"month", "day_start", "day_end", "grain", "confirm", "wage"}
 
 
 class DatabaseReporting(QObject):
@@ -27,11 +29,13 @@ class DatabaseReporting(QObject):
     activeConnectionChanged = Signal()
     stateChanged = Signal()
     scopeChanged = Signal()
+    coverageChanged = Signal()
     configSaved = Signal(str, str)
     valuesRestored = Signal()
     logMessage = Signal(str, str)
     _probe_progress = Signal(str)
     _finished = Signal(object, str, str, str)
+    _coverage_finished = Signal(object, object, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -48,11 +52,18 @@ class DatabaseReporting(QObject):
         self._profile_revision = ""
         self._message = ""
         self._message_level = "info"
-        self._flat_month = ""
+        self._coverage_state = "idle"
+        self._coverage_message = ""
+        self._coverage_cancel = None
+        self._coverage_timer = QTimer(self)
+        self._coverage_timer.setSingleShot(True)
+        self._coverage_timer.setInterval(350)
+        self._coverage_timer.timeout.connect(self._load_coverage)
         self._test_key = secrets.token_bytes(32)
         self._tested_scope = None
         self._probe_progress.connect(self._on_probe_progress)
         self._finished.connect(self._on_finished)
+        self._coverage_finished.connect(self._on_coverage_finished)
 
     @Property(bool, notify=sourceChanged)
     def direct(self):
@@ -66,6 +77,8 @@ class DatabaseReporting(QObject):
             self.sourceChanged.emit()
         if value:
             self.activate()
+        else:
+            self._schedule_coverage()
 
     @Property(bool, notify=stateChanged)
     def busy(self):
@@ -87,6 +100,14 @@ class DatabaseReporting(QObject):
     def organisations(self):
         return self._organisations
 
+    @Property(str, notify=coverageChanged)
+    def coverageState(self):
+        return self._coverage_state
+
+    @Property(str, notify=coverageChanged)
+    def coverageMessage(self):
+        return self._coverage_message
+
     @Property("QVariantList", notify=connectionsChanged)
     def connections(self):
         return self._connections
@@ -104,26 +125,53 @@ class DatabaseReporting(QObject):
 
     @Slot(result="QVariantMap")
     def values(self):
-        return dict(self._values)
+        from hr_toolkit.tools.database_statistics import attendance_month
+        values = dict(self._values)
+        values["custom_day_range"] = bool(values.get("day_start") or values.get("day_end"))
+        try:
+            first, following = attendance_month(values["month"])
+        except ValueError:
+            return values
+        values["day_start"] = values.get("day_start") or first.isoformat()
+        values["day_end"] = values.get("day_end") or (following - timedelta(days=1)).isoformat()
+        return values
 
     @Slot(str, "QVariant")
     def setValue(self, key, value):
-        new_month = key == "month" and value != self._values["month"]
+        if key in ("day_start", "day_end"):
+            from hr_toolkit.tools.database_statistics import attendance_month
+            try:
+                first, following = attendance_month(self._values["month"])
+            except ValueError:
+                pass
+            else:
+                natural = first if key == "day_start" else following - timedelta(days=1)
+                if value == natural.isoformat():
+                    value = ""
+        if value == self._values.get(key, ""):
+            return
         self._values[key] = value
-        if new_month:
+        if key == "month":
             self._reset_overrides()
             self.stateChanged.emit()
-            self.valuesRestored.emit()
         if self._profile_id and key in _FILTER_DEFAULTS:
             self._preferences.setValue(self._profile_id+"/"+key, value)
-        if key == "month" and self._flat_month and self._flat_month != value:
-            self._clear_scope()
-            self.refresh()
+        if key in _COVERAGE_FILTERS or key == "children":
+            self.valuesRestored.emit()
+        if key in _COVERAGE_FILTERS:
+            self._schedule_coverage()
+
+    @Slot()
+    def resetAttendanceDates(self):
+        self._values.pop("day_start", None)
+        self._values.pop("day_end", None)
+        self.valuesRestored.emit()
+        self._schedule_coverage()
 
     def _clear_scope(self):
         self._organisations = []
-        self._flat_month = ""
         self._scope_loaded = False
+        self._schedule_coverage()
         self.scopeChanged.emit()
 
     def _reset_overrides(self):
@@ -154,14 +202,83 @@ class DatabaseReporting(QObject):
         if entries_changed or changed:
             self.connectionsChanged.emit()
 
-    def _use_scope(self, month, rows):
+    def _use_scope(self, rows):
         self._organisations = rows
         self._scope_loaded = True
-        self._flat_month = month if not rows or rows[0].get("flat") else ""
-        if not any(r["company"] == self._values["company"] and
-                   (self._values.get("all_departments") or r["dept"] == self._values["dept"]) for r in rows):
+        departments = {r["dept"] for r in rows if r["company"] == self._values["company"]}
+        if not departments:
             self._values.update(company="", dept="")
+        elif self._values["dept"] not in departments:
+            self._values["dept"] = ""
         self.scopeChanged.emit()
+
+    def _schedule_coverage(self):
+        self._coverage_timer.stop()
+        if self._coverage_cancel is not None:
+            self._coverage_cancel.set()
+            self._coverage_cancel = None
+        self._coverage_message = ""
+        self._coverage_state = "idle"
+        if self._direct and self._profile_id and self._scope_loaded:
+            self._coverage_state = "loading"
+            self._coverage_timer.start()
+        self.coverageChanged.emit()
+
+    def _load_coverage(self):
+        from hr_toolkit.tools.database_statistics import attendance_options
+        try:
+            opt = attendance_options(self._values)
+        except ValueError as exc:
+            self._coverage_state = "unknown"
+            self._coverage_message = str(exc)
+            self.coverageChanged.emit()
+            return
+        identifier, revision = self._profile_id, self._profile_revision
+        initial_scope = self._organisations
+        cancel = threading.Event()
+        self._coverage_cancel = cancel
+
+        def work():
+            rows, message = None, ""
+            try:
+                profile = database.load_profile(identifier)
+                if not profile or profile["revision"] != revision:
+                    raise ValueError("当前连接已变更，请刷新部门。")
+                opt["staff"] = profile.get("staff", "")
+                with database.session(profile, cancel.is_set, query_timeout=12) as db:
+                    scope = initial_scope
+                    if not scope or scope[0].get("flat"):
+                        scope = database.organisations(db, opt["first"], opt["next"], profile,
+                                                       day_range=(opt["start"], opt["end"]))
+                    rows = queries.attendance_coverage(db, profile, scope, opt)
+                if any(row[key] is None for row in rows for key in ("company_count", "department_count", "subtree_count")):
+                    message = "考勤人数未完整获取，请核对考勤来源或查询权限。"
+            except InterruptedError:
+                return
+            except Exception as exc:
+                detail = "\n" + str(exc) if isinstance(exc, ValueError) else ""
+                message = "考勤人数获取失败。" + detail
+            if not cancel.is_set():
+                try:
+                    self._coverage_finished.emit(cancel, rows, message)
+                except RuntimeError:
+                    pass
+
+        try:
+            threading.Thread(target=work, name="HRToolkit-attendance-coverage", daemon=True).start()
+        except RuntimeError:
+            self._on_coverage_finished(cancel, None, "考勤人数获取失败。")
+
+    @Slot(object, object, str)
+    def _on_coverage_finished(self, cancel, rows, message):
+        if cancel is not self._coverage_cancel:
+            return
+        self._coverage_cancel = None
+        self._coverage_state = "unknown" if rows is None else "ready"
+        self._coverage_message = message
+        if rows is not None:
+            self._use_scope(rows)
+        self.coverageChanged.emit()
 
     @Slot()
     def chooseBaseline(self):
@@ -183,6 +300,8 @@ class DatabaseReporting(QObject):
     def activate(self):
         if self._direct:
             self._refresh(automatic=True)
+            if self._scope_loaded and self._coverage_state == "idle":
+                self._schedule_coverage()
 
     @Slot()
     def refresh(self):
@@ -242,7 +361,7 @@ class DatabaseReporting(QObject):
                 rows = tested_scope[1]
             catalog = database.save_profile(profile, password=password, previous=previous)
             next_step = "请选择统计单位和部门。" if rows else "点击「刷新部门」获取单位和部门。"
-            return (catalog, month, rows), f"连接配置已保存。\n{next_step}", "success"
+            return (catalog, rows), f"连接配置已保存。\n{next_step}", "success"
 
         self._start_operation("save", "保存连接配置", work)
 
@@ -265,18 +384,26 @@ class DatabaseReporting(QObject):
         return hmac.digest(self._test_key, payload.encode("utf-8"), "sha256")
 
     def _probe(self, settings, password, *, automatic=False):
+        from hr_toolkit.tools.database_statistics import attendance_month, attendance_options
         if self._busy:
             return
         testing = settings is not None
         month = self._values["month"]
         try:
-            first = date.fromisoformat(month + "-01")
-            following = (first.replace(day=28) + timedelta(days=4)).replace(day=1)
-        except (TypeError, ValueError, OverflowError):
+            first, following = attendance_month(month)
+        except ValueError:
             if not testing:
                 self._feedback("统计月份请填写 YYYY-MM，再试一次。", "error", log=not automatic)
                 return
             first = following = None
+        day_range = None
+        if not testing:
+            try:
+                opt = attendance_options(self._values)
+            except ValueError:
+                pass  # A refresh can still load the directory while a filter is being corrected.
+            else:
+                day_range = opt["start"], opt["end"]
         try:
             previous = self._edit_record(settings) if testing else database.load_profile()
         except ValueError as exc:
@@ -299,7 +426,7 @@ class DatabaseReporting(QObject):
                 else:
                     self._probe_progress.emit("已连接 SQL Server，正在获取单位和部门…")
                     try:
-                        rows = database.organisations(db, first, following, profile)
+                        rows = database.organisations(db, first, following, profile, day_range=day_range)
                     except ValueError as exc:
                         issue = f"单位和部门查询失败。\n{exc}"
             message = "测试连接成功。" if testing else "数据库连接成功。"
@@ -312,11 +439,11 @@ class DatabaseReporting(QObject):
                 departments = {(row["company"], row["dept"]) for row in rows}
                 message += f"\n可选 {len(companies)} 个单位、{len(departments)} 个部门。"
                 if rows[0].get("flat"):
-                    message += "\n范围来自当月考勤，按平级部门选择。"
+                    message += "\n范围来自所选期间的考勤，按平级部门选择。"
             if testing:
                 result = (self._test_signature(profile, password, previous, month), rows) if rows else None
             else:
-                result = (month, rows)
+                result = rows
             return result, message, "success" if rows else "warning"
 
         if testing:
@@ -366,16 +493,19 @@ class DatabaseReporting(QObject):
         if action == "test":
             self._tested_scope = result
         elif action == "save" and result:
-            catalog, month, rows = result
+            catalog, rows = result
             self._adopt_catalog(catalog)
             if rows:
-                self._use_scope(month, rows)
+                self._use_scope(rows)
             self._tested_scope = None
             self.configSaved.emit(self._profile_id, self._profile_revision)
-        elif result:
-            self._use_scope(*result)
         elif action == "refresh":
-            self._clear_scope()
+            if result is None:
+                self._clear_scope()
+            else:
+                self._use_scope(result)
+        if action != "test":
+            self._schedule_coverage()
         self._feedback(message, level)
 
     def invocation_values(self):

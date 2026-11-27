@@ -14,6 +14,15 @@ Card {
     implicitHeight: fields.implicitHeight + 32
     height: implicitHeight
 
+    function peopleLabel(count) {
+        if (backend.coverageState === "loading") return Ui.text("查询中…")
+        if (backend.coverageState !== "ready" || count === null || count === undefined) return Ui.text("人数未获取")
+        return Ui.text(String(count) + " 人")
+    }
+    function saveDate(field, key) {
+        var parsed = field.parseDate(field.text)
+        backend.setValue(key, parsed ? field.dateText(parsed) : field.text.trim())
+    }
     function loadScope() {
         var seen = Object.create(null), list = [], state = backend.values()
         var rows = backend.organisations
@@ -21,7 +30,7 @@ Card {
             var item = rows[i], key = String(item.company)
             if (!seen[key]) {
                 seen[key] = true
-                list.push({key: key, label: String(item.company_name || key)})
+                list.push({key: key, label: String(item.company_name || key), people: peopleLabel(item.company_count)})
             }
         }
         companies = list
@@ -38,7 +47,8 @@ Card {
             var r = rows[i], key = String(r.dept)
             if (String(r.company) === unit && !seen[key]) {
                 seen[key] = true
-                list.push({key: key, label: String(r.dept_name || key) + "  ·  " + key})
+                var count = panel.saved.children ? (r.flat ? null : r.subtree_count) : r.department_count
+                list.push({key: key, label: String(r.dept_name || key) + "  ·  " + key, people: peopleLabel(count)})
             }
         }
         departments = list
@@ -51,10 +61,17 @@ Card {
     Connections {
         target: panel.backend
         function onScopeChanged() { panel.loadScope() }
+        function onCoverageChanged() { panel.loadScope() }
         function onValuesRestored() {
+            var previousChildren = !!panel.saved.children
             panel.saved = panel.backend.values()
             panel.allDepartments = !!panel.saved.all_departments
+            if (previousChildren !== !!panel.saved.children) panel.loadScope()
         }
+    }
+    Connections {
+        target: Ui
+        function onLanguageChanged() { panel.loadScope() }
     }
     Column {
         id: fields
@@ -66,19 +83,60 @@ Card {
             enabled: panel.actionsEnabled && !panel.backend.busy
             RowLayout {
                 width: parent.width
-                Label { text: Ui.text("统计月份"); color: Ui.color("text") }
-                AppTextField {
-                    text: panel.saved.month || ""; placeholderText: "YYYY-MM"; implicitWidth: 115
-                    onEditingFinished: panel.backend.setValue("month", text.trim())
+                Label { text: Ui.text("统计归属月"); color: Ui.color("text") }
+                AppDateField {
+                    id: reportingMonth
+                    monthOnly: true; updateTextOnPick: false
+                    text: panel.saved.month || ""; placeholderText: "YYYY-MM"
+                    Layout.preferredWidth: 122; Layout.minimumWidth: 96
+                    Accessible.name: Ui.text("统计归属月")
+                    onEditingFinished: if (!choosingDate) panel.saveDate(reportingMonth, "month")
+                    onDatePicked: function(value) { panel.backend.setValue("month", value) }
                 }
                 AppButton { text: "刷新部门"; variant: "link"; onClicked: panel.backend.refresh() }
                 Item { Layout.fillWidth: true }
                 AppButton { text: "连接设置"; variant: "link"; onClicked: connectionDialog.showSettings() }
             }
+            RowLayout {
+                visible: panel.saved.grain !== "month"
+                width: parent.width
+                Label { text: Ui.text("日报实际日期"); color: Ui.color("text") }
+                AppDateField {
+                    id: attendanceStart
+                    updateTextOnPick: false
+                    text: panel.saved.day_start || ""; placeholderText: "YYYY-MM-DD"
+                    Layout.preferredWidth: 144; Layout.minimumWidth: 104
+                    Accessible.name: Ui.text("考勤开始日期")
+                    onEditingFinished: if (!choosingDate) panel.saveDate(attendanceStart, "day_start")
+                    onDatePicked: function(value) { panel.backend.setValue("day_start", value) }
+                }
+                Label { text: Ui.text("至"); color: Ui.color("muted") }
+                AppDateField {
+                    id: attendanceEnd
+                    updateTextOnPick: false
+                    text: panel.saved.day_end || ""; placeholderText: "YYYY-MM-DD"
+                    Layout.preferredWidth: 144; Layout.minimumWidth: 104
+                    Accessible.name: Ui.text("考勤结束日期")
+                    onEditingFinished: if (!choosingDate) panel.saveDate(attendanceEnd, "day_end")
+                    onDatePicked: function(value) { panel.backend.setValue("day_end", value) }
+                }
+                AppButton {
+                    visible: !!panel.saved.custom_day_range
+                    text: "恢复自然月"; variant: "link"
+                    onClicked: panel.backend.resetAttendanceDates()
+                }
+                Item { Layout.fillWidth: true }
+            }
+            Label {
+                visible: panel.saved.grain !== "month"
+                width: parent.width; wrapMode: Text.Wrap; color: Ui.color("muted")
+                text: Ui.text("日报日期可跨月，起止日期均计入所选归属月。")
+            }
             Label { text: Ui.text("单位"); color: Ui.color("text") }
             AppComboBox {
                 id: company
                 width: parent.width; model: panel.companies; textRole: "label"; translateOptions: false
+                trailingTextRole: "people"
                 displayText: currentIndex < 0 ? Ui.text("选择单位") : currentText
                 onActivated: function(index) {
                     var unit = panel.companies[index].key
@@ -96,6 +154,7 @@ Card {
                 id: department
                 visible: !panel.allDepartments
                 width: parent.width; model: panel.departments; textRole: "label"; translateOptions: false
+                trailingTextRole: "people"
                 displayText: currentIndex < 0 ? Ui.text("选择部门") : currentText
                 onActivated: function(index) { panel.backend.setValue("dept", panel.departments[index].key) }
             }
@@ -103,6 +162,16 @@ Card {
                 visible: !panel.allDepartments
                 text: "包含下级部门"; checked: !!panel.saved.children
                 onToggled: panel.backend.setValue("children", checked)
+            }
+            Label {
+                visible: panel.companies.length > 0
+                width: parent.width; wrapMode: Text.Wrap; color: Ui.color("muted")
+                text: Ui.text("人数为当前条件下有考勤记录的员工去重数。0 人表示没有匹配人员。")
+            }
+            Label {
+                visible: !!panel.backend.coverageMessage
+                width: parent.width; wrapMode: Text.Wrap; color: Ui.color("muted")
+                text: Ui.text(panel.backend.coverageMessage)
             }
             AppButton {
                 text: panel.expanded ? "收起统计条件与历史核验" : "统计条件与历史核验"
@@ -137,10 +206,10 @@ Card {
                 AppCheckBox { text: "备注显示工作日出差"; checked: !!panel.saved.trip; onToggled: panel.backend.setValue("trip", checked) }
                 Label {
                     width: parent.width; wrapMode: Text.Wrap; color: Ui.color("muted")
-                    text: Ui.text("日期留空时，考勤日报和周报按自然月，月报提交窗口延至次月 2 日。")
+                    text: Ui.text("周报日期默认按自然月，月报提交窗口默认延至次月 2 日。")
                 }
                 Repeater {
-                    model: [{label:"日报日期", k:"day"}, {label:"周报日期", k:"week"}, {label:"月报提交日期", k:"month"}]
+                    model: [{label:"周报日期", k:"week"}, {label:"月报提交日期", k:"month"}]
                     RowLayout {
                         width: parent.width
                         property string keyName: modelData.k
