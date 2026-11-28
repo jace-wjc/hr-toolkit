@@ -188,3 +188,8 @@
 - Python 3.12 约束分别更新到 Brotli 1.2.1、certifi 2026.10.18、Pillow 13.0.0、pypdf 6.21.4 和 setuptools 84.1.0，并更新 `tests/test_windows_packaging.py` 的 pypdf 版本断言。
 - 已核对 PyPI 的修复版本、Python 要求和发行文件，更新的测试文件通过 Python 3.8 语法解析和本机编译。修复提交的远程依赖审计及运行结果待复验。
 - 更新生产约束时，同时核对审计给出的修复版本、目标平台可用发行文件和现有版本断言。
+
+### 远程复验结果
+
+- 上述两项修复在提交 `43113ed272fa8bbc537437c94faf14645cfc591a` 的 [CI 46132599781](https://github.com/jace-wjc/hr-toolkit/actions/runs/46132599781) 通过复验。
+- Python 3.9、Python 3.12、Windows Python 3.12 和 Windows 7 兼容栈 Python 3.8 日志均显示原失败用例通过。依赖审计任务 `140940896303` 报告 `No known vulnerabilities found`。
