@@ -462,7 +462,7 @@ def organisations(db, first, following, profile, *, day_range=None):
 def department_scope(rows, company, dept, descendants, all_departments=False):
     known = {r["dept"]: r for r in rows if r["company"] == company}
     if not known or (not all_departments and dept not in known):
-        raise ValueError("该部门当前不可见，请刷新单位和部门。")
+        raise ValueError("该部门在当前范围不可用，请点击「查询」后重新选择。")
     selected = set(known) if all_departments else {dept}
     if descendants and not all_departments:
         if known[dept].get("flat"):

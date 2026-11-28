@@ -15,6 +15,7 @@ Card {
     height: implicitHeight
 
     function peopleLabel(count) {
+        if (backend.coverageState === "pending") return Ui.text("待查询")
         if (backend.coverageState === "loading") return Ui.text("查询中…")
         if (backend.coverageState !== "ready" || count === null || count === undefined) return Ui.text("人数未获取")
         return Ui.text(String(count) + " 人")
@@ -93,85 +94,127 @@ Card {
                     onEditingFinished: if (!choosingDate) panel.saveDate(reportingMonth, "month")
                     onDatePicked: function(value) { panel.backend.setValue("month", value) }
                 }
-                AppButton { text: "刷新部门"; variant: "link"; onClicked: panel.backend.refresh() }
                 Item { Layout.fillWidth: true }
                 AppButton { text: "连接设置"; variant: "link"; onClicked: connectionDialog.showSettings() }
             }
-            RowLayout {
-                visible: panel.saved.grain !== "month"
+            GridLayout {
                 width: parent.width
-                Label { text: Ui.text("日报实际日期"); color: Ui.color("text") }
-                AppDateField {
-                    id: attendanceStart
-                    updateTextOnPick: false
-                    text: panel.saved.day_start || ""; placeholderText: "YYYY-MM-DD"
-                    Layout.preferredWidth: 144; Layout.minimumWidth: 104
-                    Accessible.name: Ui.text("考勤开始日期")
-                    onEditingFinished: if (!choosingDate) panel.saveDate(attendanceStart, "day_start")
-                    onDatePicked: function(value) { panel.backend.setValue("day_start", value) }
+                columns: width >= 720 ? 2 : 1
+                columnSpacing: 24
+                rowSpacing: 16
+                Column {
+                    Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 400
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 8
+                    Column {
+                        visible: panel.saved.grain !== "month"
+                        width: parent.width
+                        spacing: 8
+                        RowLayout {
+                            width: parent.width
+                            Label { text: Ui.text("考勤日报日期范围"); color: Ui.color("text") }
+                            Item { Layout.fillWidth: true }
+                            AppButton {
+                                visible: !!panel.saved.custom_day_range
+                                text: "恢复自然月"; variant: "link"; implicitHeight: 24
+                                onClicked: panel.backend.resetAttendanceDates()
+                            }
+                        }
+                        RowLayout {
+                            width: parent.width
+                            AppDateField {
+                                id: attendanceStart
+                                updateTextOnPick: false
+                                text: panel.saved.day_start || ""; placeholderText: "YYYY-MM-DD"
+                                Layout.fillWidth: true; Layout.minimumWidth: 104
+                                Accessible.name: Ui.text("考勤日报开始日期")
+                                onEditingFinished: if (!choosingDate) panel.saveDate(attendanceStart, "day_start")
+                                onDatePicked: function(value) { panel.backend.setValue("day_start", value) }
+                            }
+                            Label { text: Ui.text("至"); color: Ui.color("muted") }
+                            AppDateField {
+                                id: attendanceEnd
+                                updateTextOnPick: false
+                                text: panel.saved.day_end || ""; placeholderText: "YYYY-MM-DD"
+                                Layout.fillWidth: true; Layout.minimumWidth: 104
+                                Accessible.name: Ui.text("考勤日报结束日期")
+                                onEditingFinished: if (!choosingDate) panel.saveDate(attendanceEnd, "day_end")
+                                onDatePicked: function(value) { panel.backend.setValue("day_end", value) }
+                            }
+                        }
+                        Label {
+                            width: parent.width; wrapMode: Text.Wrap; color: Ui.color("muted")
+                            text: Ui.text("日期可跨月，起止日均包含。范围内的考勤日报计入所选归属月。")
+                        }
+                    }
+                    RowLayout {
+                        width: parent.width
+                        spacing: 8
+                        AppButton {
+                            id: queryButton
+                            text: panel.backend.coverageState === "loading" ? "查询中…" : "查询"
+                            variant: "primary"
+                            onClicked: {
+                                queryButton.forceActiveFocus()
+                                panel.backend.query()
+                            }
+                        }
+                        AppButton { text: "重置"; onClicked: panel.backend.resetPeriod() }
+                        Item { Layout.fillWidth: true }
+                    }
+                    Label {
+                        visible: panel.backend.coverageState === "pending" && !panel.backend.message
+                        width: parent.width; wrapMode: Text.Wrap; color: Ui.color("muted")
+                        text: Ui.text("点击「查询」获取单位、部门和人数。")
+                    }
                 }
-                Label { text: Ui.text("至"); color: Ui.color("muted") }
-                AppDateField {
-                    id: attendanceEnd
-                    updateTextOnPick: false
-                    text: panel.saved.day_end || ""; placeholderText: "YYYY-MM-DD"
-                    Layout.preferredWidth: 144; Layout.minimumWidth: 104
-                    Accessible.name: Ui.text("考勤结束日期")
-                    onEditingFinished: if (!choosingDate) panel.saveDate(attendanceEnd, "day_end")
-                    onDatePicked: function(value) { panel.backend.setValue("day_end", value) }
+                Column {
+                    Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 360
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 8
+                    Label { text: Ui.text("单位"); color: Ui.color("text") }
+                    AppComboBox {
+                        id: company
+                        enabled: panel.companies.length > 0
+                        width: parent.width; model: panel.companies; textRole: "label"; translateOptions: false
+                        trailingTextRole: "people"
+                        displayText: currentIndex < 0 ? Ui.text("选择单位") : currentText
+                        onActivated: function(index) {
+                            var unit = panel.companies[index].key
+                            panel.backend.setValue("company", unit)
+                            panel.backend.setValue("dept", "")
+                            panel.loadDepartments(unit, "")
+                        }
+                    }
+                    RowLayout {
+                        width: parent.width
+                        Label { text: Ui.text("部门"); color: Ui.color("text") }
+                        Item { Layout.fillWidth: true }
+                        AppCheckBox {
+                            text: "本单位全部部门"; checked: panel.allDepartments
+                            onToggled: { panel.allDepartments = checked; panel.backend.setValue("all_departments", checked) }
+                        }
+                    }
+                    AppComboBox {
+                        id: department
+                        visible: !panel.allDepartments
+                        enabled: panel.departments.length > 0
+                        width: parent.width; model: panel.departments; textRole: "label"; translateOptions: false
+                        trailingTextRole: "people"
+                        displayText: currentIndex < 0 ? Ui.text("选择部门") : currentText
+                        onActivated: function(index) { panel.backend.setValue("dept", panel.departments[index].key) }
+                    }
+                    AppCheckBox {
+                        visible: !panel.allDepartments
+                        text: "包含下级部门"; checked: !!panel.saved.children
+                        onToggled: panel.backend.setValue("children", checked)
+                    }
+                    Label {
+                        visible: panel.companies.length > 0 && panel.backend.coverageState === "ready"
+                        width: parent.width; wrapMode: Text.Wrap; color: Ui.color("muted")
+                        text: Ui.text("人数为当前条件下有考勤记录的员工去重数。0 人表示没有匹配人员。")
+                    }
                 }
-                AppButton {
-                    visible: !!panel.saved.custom_day_range
-                    text: "恢复自然月"; variant: "link"
-                    onClicked: panel.backend.resetAttendanceDates()
-                }
-                Item { Layout.fillWidth: true }
-            }
-            Label {
-                visible: panel.saved.grain !== "month"
-                width: parent.width; wrapMode: Text.Wrap; color: Ui.color("muted")
-                text: Ui.text("日报日期可跨月，起止日期均计入所选归属月。")
-            }
-            Label { text: Ui.text("单位"); color: Ui.color("text") }
-            AppComboBox {
-                id: company
-                width: parent.width; model: panel.companies; textRole: "label"; translateOptions: false
-                trailingTextRole: "people"
-                displayText: currentIndex < 0 ? Ui.text("选择单位") : currentText
-                onActivated: function(index) {
-                    var unit = panel.companies[index].key
-                    panel.backend.setValue("company", unit)
-                    panel.backend.setValue("dept", "")
-                    panel.loadDepartments(unit, "")
-                }
-            }
-            Label { text: Ui.text("部门"); color: Ui.color("text") }
-            AppCheckBox {
-                text: "本单位全部部门"; checked: panel.allDepartments
-                onToggled: { panel.allDepartments = checked; panel.backend.setValue("all_departments", checked) }
-            }
-            AppComboBox {
-                id: department
-                visible: !panel.allDepartments
-                width: parent.width; model: panel.departments; textRole: "label"; translateOptions: false
-                trailingTextRole: "people"
-                displayText: currentIndex < 0 ? Ui.text("选择部门") : currentText
-                onActivated: function(index) { panel.backend.setValue("dept", panel.departments[index].key) }
-            }
-            AppCheckBox {
-                visible: !panel.allDepartments
-                text: "包含下级部门"; checked: !!panel.saved.children
-                onToggled: panel.backend.setValue("children", checked)
-            }
-            Label {
-                visible: panel.companies.length > 0
-                width: parent.width; wrapMode: Text.Wrap; color: Ui.color("muted")
-                text: Ui.text("人数为当前条件下有考勤记录的员工去重数。0 人表示没有匹配人员。")
-            }
-            Label {
-                visible: !!panel.backend.coverageMessage
-                width: parent.width; wrapMode: Text.Wrap; color: Ui.color("muted")
-                text: Ui.text(panel.backend.coverageMessage)
             }
             AppButton {
                 text: panel.expanded ? "收起统计条件与历史核验" : "统计条件与历史核验"

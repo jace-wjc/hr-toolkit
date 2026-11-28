@@ -66,7 +66,7 @@ def options(values):
         if o[key] not in allowed:
             raise ValueError("直连统计条件无效，请重新选择。")
     if not o.get("company") or not (o.get("dept") or o.get("all_departments")):
-        raise ValueError("请先刷新并选定单位和部门。")
+        raise ValueError("请先点击「查询」，再选定单位和部门。")
     o["valid_months"], o["hours"] = excel.AttendanceOvertimeRules._validated(o.get("valid_months",3),o.get("hours",7))
     o["week_range"] = excel.resolve_week_range(o.get("week_start") or None,o.get("week_end") or None) or (first,last)
     o["month_range"] = excel.resolve_month_range(o.get("month_start") or None,o.get("month_end") or None) or (first,o["month_due"])
@@ -340,7 +340,7 @@ def generate_database_reports(output_dir, *, selection, baseline_file=None, canc
     profile = connection.load_profile()
     if (not profile or o.get("profile_id") != profile.get("id") or
             o.get("profile_revision", o.get("profile_id")) != profile.get("revision", profile.get("id"))):
-        raise ValueError("直连设置已更改，请刷新连接并重新选择部门。")
+        raise ValueError("直连设置已更改，请点击「查询」后重新选择部门。")
     o["connection_name"] = profile.get("name") or profile.get("database", "")
     o["directory"] = profile.get("directory") or "dbo.Hxr_tDepart"
     o["staff"] = profile.get("staff","")

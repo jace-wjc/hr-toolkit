@@ -22,7 +22,6 @@ AppDialog {
         open()
     }
     function loadDraft(connection) {
-        backend.discardConnectionTest()
         current = connection
         connectionName.text = current.name || ""
         host.text = current.server || ""
@@ -69,11 +68,7 @@ AppDialog {
         else
             backend.saveConnection(settings, password.text)
     }
-    onClosed: {
-        password.clear()
-        if (backend)
-            backend.discardConnectionTest()
-    }
+    onClosed: password.clear()
     Connections {
         target: dialog.backend
         function onConfigSaved(profileId, revision) {
