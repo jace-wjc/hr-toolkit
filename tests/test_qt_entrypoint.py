@@ -570,7 +570,14 @@ class QtEntrypointTests(unittest.TestCase):
         self.assertIn('objectName: "runButton"', source)
         self.assertNotIn('objectName: "workspaceButtonMouse"', source)
         self.assertNotIn('text: "项\\n目\\n文\\n件"', source)
-        self.assertIn("enabled: controller.busy || (!controller.workspaceBusy && !controller.updateBlocksTools && !controller.selectionChecking)", source)
+        run_button = source.split('objectName: "runButton"', 1)[1].split(
+            "onClicked: controller.runOrCancel()", 1
+        )[0]
+        self.assertIn(
+            "enabled: controller.busy || (!controller.workspaceBusy && !controller.updateBlocksTools "
+            "&& !controller.selectionChecking && !(root.databaseMode && controller.databaseReporting.busy))",
+            " ".join(run_button.split()),
+        )
         self.assertIn("text: Ui.text(controller.updateBlockMessage)", source)
         self.assertNotIn("UpdateProgressDialog {", source)
         self.assertIn("readonly property int preferredWindowWidth: 1600", source)

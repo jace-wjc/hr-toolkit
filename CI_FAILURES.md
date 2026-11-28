@@ -171,3 +171,12 @@
 - 修复位于 `tests/qt_presentation_probe.py`。明确打开批量改名教程，从项目存储取得结果目录名，要求英文教程确实显示该名称，只在本处允许「目录名 + folder」这一短语，其余中文残留仍会使断言失败。生产教程和项目存储沿用原实现。
 - 本地通过 Python 3.8 语法解析、Python 3.12.14 内存编译和差异检查。原 UI 探针、修复后的远程 CI 和 Win7 实机待复验。
 - 更新英文教程时，按测试场景检查真实目录名、文件名和工作表名。只允许该场景确实需要的原样名称，保留对其他文案的翻译检查。
+
+## 2026-11-28 考勤直连运行按钮的测试断言滞后
+
+- [CI 46011594374](https://github.com/jace-wjc/hr-toolkit/actions/runs/46011594374) 对应提交 `333a6eb7e3f2e30147f04858806a2145be6cb8f5`，Python 3.12（`140548305008`）、Python 3.9（`140548305059`）、Windows Python 3.12（`140548305103`）和 Windows 7 兼容栈 Python 3.8（`140548305072`）均在单元测试步骤失败。
+- 最终失败用例是 `tests.test_qt_entrypoint.QtEntrypointTests.test_live_resize_keeps_layout_breakpoints_and_workspace_stable`。第 573 行断言找不到旧的运行按钮 `enabled` 表达式，四个任务均报告 `failures=1`。
+- [首次失败](https://github.com/jace-wjc/hr-toolkit/actions/runs/45999030286) 对应 `efabf3f`。该提交在 `Main.qml` 的运行按钮新增直连查询忙碌门控，测试仍要求旧的完整表达式。[46002563088](https://github.com/jace-wjc/hr-toolkit/actions/runs/46002563088)、[46007257022](https://github.com/jace-wjc/hr-toolkit/actions/runs/46007257022) 和 [46008290902](https://github.com/jace-wjc/hr-toolkit/actions/runs/46008290902) 的 Python 3.12 日志出现同一失败。
+- 在 `tests/test_qt_entrypoint.py` 中定位到运行按钮后断言完整条件，覆盖运行中可停止、工作区和更新限制、选择检查以及直连查询时禁止开始生成。
+- 本地通过 Python 3.8 语法解析、本机编译及差异检查。修复提交的远程任务和 Win7 实机待复验。
+- 修改按钮可用条件时，同时核对该控件的断言，保留开始条件和停止操作的覆盖。
