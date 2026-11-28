@@ -936,7 +936,7 @@ class WindowsPackagingTests(unittest.TestCase):
         ]
         self.assertIn("pip==26.2", constraints)
         self.assertIn("rapidocr_onnxruntime==1.4.4", constraints)
-        self.assertIn("pypdf==6.16.1", constraints)
+        self.assertIn("pypdf==6.21.4", constraints)
         self.assertIn("pyinstaller==6.21.0", constraints)
         self.assertIn(
             'onnxruntime==1.17.3; platform_system == "Darwin" and platform_machine == "x86_64"',

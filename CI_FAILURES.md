@@ -180,3 +180,11 @@
 - 在 `tests/test_qt_entrypoint.py` 中定位到运行按钮后断言完整条件，覆盖运行中可停止、工作区和更新限制、选择检查以及直连查询时禁止开始生成。
 - 本地通过 Python 3.8 语法解析、本机编译及差异检查。修复提交的远程任务和 Win7 实机待复验。
 - 修改按钮可用条件时，同时核对该控件的断言，保留开始条件和停止操作的覆盖。
+
+## 2026-11-28 Python 3.12 锁定依赖触发安全审计
+
+- [CI 45999030286](https://github.com/jace-wjc/hr-toolkit/actions/runs/45999030286) 对应 `efabf3f`，失败任务 `140505726827`。[CI 46002563088](https://github.com/jace-wjc/hr-toolkit/actions/runs/46002563088) 对应 `cc0751e`，失败任务 `140517727414`。两次均在 `Reject known dependency vulnerabilities` 以退出码 1 结束，最终报告 `Found 73 known vulnerabilities in 5 packages`。
+- 两次均命中 `constraints/python312-production.txt` 锁定的 Brotli 1.2.0、certifi 2026.7.22、Pillow 12.3.0、pypdf 6.16.1 和 setuptools 84.0.0。后续三次直连提交的依赖审计跳过。
+- Python 3.12 约束分别更新到 Brotli 1.2.1、certifi 2026.10.18、Pillow 13.0.0、pypdf 6.21.4 和 setuptools 84.1.0，并更新 `tests/test_windows_packaging.py` 的 pypdf 版本断言。
+- 已核对 PyPI 的修复版本、Python 要求和发行文件，更新的测试文件通过 Python 3.8 语法解析和本机编译。修复提交的远程依赖审计及运行结果待复验。
+- 更新生产约束时，同时核对审计给出的修复版本、目标平台可用发行文件和现有版本断言。
