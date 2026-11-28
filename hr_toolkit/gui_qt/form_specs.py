@@ -432,7 +432,7 @@ def build_invocation(
         return ToolInvocation(spec.nav_id, spec.variant, spec.tool_id, PROJECT_TOOL_NAMES[spec.tool_id],
                               spec.group, "hr_toolkit.tools.database_statistics", "generate_database_reports",
                               (output_dir,), {"selection": selection, "baseline_file": baseline or None},
-                              "考勤与周月报 · 数据库直连")
+                              "考勤与周月报 · 直连")
 
     try:
         inputs = _validated_inputs(spec, input_paths)

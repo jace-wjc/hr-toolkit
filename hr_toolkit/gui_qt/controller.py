@@ -4020,7 +4020,7 @@ class AppController(QObject):
             try:
                 kwargs["values"] = self._database_reporting.invocation_values()
             except ValueError as exc:
-                self.notificationRequested.emit("数据库直连", str(exc), "warning")
+                self.notificationRequested.emit("直连", str(exc), "warning")
                 return
         force_dialog = self._salary_force_next
         store = self._project_store

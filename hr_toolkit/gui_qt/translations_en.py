@@ -3459,7 +3459,7 @@ MESSAGES = {
 MESSAGES.update({
     "数据来源": "Data source",
     "文件导入": "File import",
-    "数据库直连": "Database",
+    "直连": "Direct",
     "考勤直连": "Attendance database",
     "按月份和部门生成考勤与员工周月报。": "Generate attendance and staff reports by month and department.",
     "打开核验表": "Open Verification Workbook",

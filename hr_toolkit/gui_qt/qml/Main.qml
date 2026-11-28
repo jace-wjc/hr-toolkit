@@ -717,7 +717,7 @@ ApplicationWindow {
                                 objectName: "attendanceSourceMode"
                                 Accessible.name: Ui.text("数据来源")
                                 width: 134
-                                model: ["文件导入", "数据库直连"]
+                                model: ["文件导入", "直连"]
                                 currentIndex: controller.databaseReporting.direct ? 1 : 0
                                 enabled: controller.selectionEnabled && !controller.databaseReporting.busy
                                 onActivated: function(index) { controller.databaseReporting.setDirect(index === 1) }
