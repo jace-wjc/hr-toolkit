@@ -193,3 +193,12 @@
 
 - 上述两项修复在提交 `43113ed272fa8bbc537437c94faf14645cfc591a` 的 [CI 46132599781](https://github.com/jace-wjc/hr-toolkit/actions/runs/46132599781) 通过复验。
 - Python 3.9、Python 3.12、Windows Python 3.12 和 Windows 7 兼容栈 Python 3.8 日志均显示原失败用例通过。依赖审计任务 `140940896303` 报告 `No known vulnerabilities found`。
+
+## 2026-11-29 本地发布校验沿用了考勤直连设置
+
+- 用户提供的 macOS 发布日志显示，本地校验共执行 1349 项，1 项失败、7 项跳过。发布脚本报告本地发布状态已回滚。
+- 失败用例为 `test_workspace_panel_allocates_width_and_stays_closed_after_narrow_resize`。`tests/qt_workspace_panel_probe.py` 的右侧留白断言报 `Attendance options lost their right inset`。
+- 在发布使用的 `.venv` 中确认，本机保存的考勤数据来源为「直连」。探针创建控制器时沿用了该设置，界面因此隐藏「文件导入」的考勤选项，探针仍按这些选项可见时的几何尺寸检查。
+- 在 `tests/qt_workspace_panel_probe.py` 中使用临时 `QSettings`，明确将探针的数据来源设为「文件导入」。增加控件可见性检查，保留右侧留白、对齐和横向滚动断言。
+- 修改后的探针通过 Python 3.8 语法解析、本机字节码编译和差异检查。原用例、完整发布校验和远程 CI 待复验。
+- 涉及多种模式的界面探针应明确设置要覆盖的模式，隔离用户持久化设置后再检查该模式的控件和尺寸。

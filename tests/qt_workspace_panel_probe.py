@@ -6,10 +6,11 @@ import sys
 import json
 import tempfile
 import time
+from unittest.mock import patch
 
 os.environ.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_QUICK_CONTROLS_STYLE="Basic", HR_TOOLKIT_SKIP_UPDATE="1")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hr_toolkit.gui_qt.compat import QApplication, QObject, Property, Slot, QUrl, QT_MAJOR, Qt
+from hr_toolkit.gui_qt.compat import QApplication, QObject, Property, QSettings, Slot, QUrl, QT_MAJOR, Qt
 from hr_toolkit.gui_qt.controller import AppController
 if QT_MAJOR == 6:
     from PySide6.QtCore import QEventLoop, QPoint, QPointF, QTimer
@@ -68,7 +69,13 @@ class Controller(AppController):
 
 def main():
     application = QApplication([])
-    controller = Controller()
+    output = Path(tempfile.mkdtemp(prefix="hr-workspace-responsive-"))
+    # The attendance geometry checks exercise file import regardless of the
+    # operator's last selected source.
+    attendance_settings = QSettings(str(output / "attendance-reports.ini"), QSettings.IniFormat)
+    attendance_settings.setValue("source", "files")
+    with patch("hr_toolkit.gui_qt.database_reporting.QSettings", return_value=attendance_settings):
+        controller = Controller()
     controller._save_workspace_preferences = lambda: True
     controller.refreshWorkspace = lambda: None
     controller._workspace_generation = 1
@@ -256,7 +263,6 @@ def main():
 
     # Core forms use the same responsive width while the panel animates.
     sidebar.setProperty("pinned", True)
-    output = Path(tempfile.mkdtemp(prefix="hr-workspace-responsive-"))
     tools = [item["id"] for group in controller.navGroups for item in group["items"]]
     for tool in tools:
         controller.selectTool(tool)
@@ -272,6 +278,9 @@ def main():
             if tool == "data_statistics":
                 option_controls = [root.findChild(QObject, name) for name in
                                    ("attendanceUnit", "attendanceBusinessTrip", "attendanceWorkdayTrip")]
+                assert all(option is not None and option.isVisible() for option in option_controls), (
+                    "File import attendance options are not visible"
+                )
                 visual_refs.extend(option_controls)
                 last = option_controls[-1]
                 assert abs(last.x() + last.width() + 40 - last.parentItem().width()) <= 1, "Attendance options lost their right inset"
